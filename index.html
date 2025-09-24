@@ -1,0 +1,5645 @@
+<script>
+// 🌍 URL твоего бэкенда (БЕЗ слэша на конце!)
+const BACKEND_URL = "https://telegram-app-16-horg.onrender.com";
+
+const API_ENDPOINTS = {
+  CART_ADD: `${BACKEND_URL}/cart/add`,
+  CART_GET: `${BACKEND_URL}/cart/get`,
+  CART_REMOVE: `${BACKEND_URL}/cart/remove`,
+  CART_CLEAR: `${BACKEND_URL}/cart/clear`,
+  USER_SAVE: `${BACKEND_URL}/users`,
+  BALANCE_ADD: (id) => `${BACKEND_URL}/users/${id}/balance/add`,
+  BALANCE_SUB: (id) => `${BACKEND_URL}/users/${id}/balance/subtract`,
+  USER_BALANCE: (id) => `${BACKEND_URL}/users/${id}/balance`,
+  ORDERS: `${BACKEND_URL}/orders`,
+  PRODUCTS: `${BACKEND_URL}/products`
+};
+
+// ======================== //
+//   ИНИЦИАЛИЗАЦИЯ ДАННЫХ   //
+// ======================== //
+async function initUserData() {
+    console.log("🔍 initUserData function called");
+
+    if (window.Telegram && Telegram.WebApp) {
+        console.log("✅ Telegram WebApp detected");
+
+        Telegram.WebApp.ready();
+        Telegram.WebApp.expand();
+
+        const user = Telegram.WebApp.initDataUnsafe?.user;
+
+        if (user) {
+            console.log("👤 User found:", user);
+
+            const telegramId = user.id.toString();
+            const username = user.first_name || user.username || 'Пират';
+            
+            document.getElementById('username').textContent = username;
+            document.getElementById('profile-username').textContent = username;
+            document.getElementById('profile-number').textContent = String(telegramId).slice(-4);
+            document.getElementById('join-date').textContent = new Date().toLocaleDateString('ru-RU');
+
+            // Аватар - ИСПРАВЛЕНО: правильные шаблонные строки
+            const avatarUrl = user.photo_url;
+            const avatarElement = document.getElementById('avatar');
+            const profileAvatarElement = document.getElementById('profile-avatar-img');
+
+            if (avatarUrl) {
+                avatarElement.style.backgroundImage = `url(${avatarUrl})`;
+                profileAvatarElement.style.backgroundImage = `url(${avatarUrl})`;
+            } else {
+                const defaultAvatarColor = `hsl(${Math.floor(Math.random() * 360)}, 70%, 50%)`;
+                const firstLetter = username.charAt(0).toUpperCase();
+                
+                avatarElement.innerHTML = `
+                    <svg width="140" height="140" viewBox="0 0 140 140">
+                        <circle cx="70" cy="70" r="70" fill="${defaultAvatarColor}"/>
+                        <text x="70" y="80" font-size="60" fill="white" text-anchor="middle" dominant-baseline="middle">
+                            ${firstLetter}
+                        </text>
+                    </svg>`;
+                
+                profileAvatarElement.innerHTML = `
+                    <svg width="60" height="60" viewBox="0 0 60 60">
+                        <circle cx="30" cy="30" r="30" fill="${defaultAvatarColor}"/>
+                        <text x="30" y="35" font-size="30" fill="white" text-anchor="middle" dominant-baseline="middle">
+                            ${firstLetter}
+                        </text>
+                    </svg>`;
+            }
+
+            if (Telegram.WebApp.BackButton) {
+                Telegram.WebApp.BackButton.show();
+                Telegram.WebApp.BackButton.onClick(handleBackButton);
+            }
+
+            // Сохраняем пользователя в бекенд
+            await saveUserToBackend(user);
+
+            // Загружаем баланс и корзину
+            await loadBalanceFromBackend(telegramId);
+            await loadCartFromBackend(telegramId);
+            await loadProductsData();
+
+        } else {
+            console.log("❌ No user data available");
+            showFatalError("Для работы приложения требуется авторизация в Telegram");
+        }
+
+    } else {
+        console.log("❌ Not in Telegram WebApp");
+        showFatalError("Это приложение работает только внутри Telegram");
+    }
+}
+
+// ===== БАЗОВАЯ ФУНКЦИЯ ЗАПРОСА =====
+async function makeRequest(url, options = {}) {
+  try {
+    const response = await fetch(url, {
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        ...options.headers
+      },
+      ...options
+    });
+    
+    if (!response.ok) {
+      throw new Error(`HTTP error ${response.status}`);
+    }
+    
+    return await response.json();
+  } catch (error) {
+    console.error('❌ Request failed:', error);
+    throw error;
+  }
+}
+
+// ===== НАСТРОЙКА ОБРАБОТЧИКОВ КОРЗИНЫ =====
+function setupCartEventListeners() {
+    // Кнопка очистки корзины
+    const clearCartBtn = document.getElementById('clear-cart-btn');
+    if (clearCartBtn) {
+        clearCartBtn.addEventListener('click', function(e) {
+            e.preventDefault();
+            clearCart();
+        });
+    }
+    
+    // Кнопка оформления заказа
+    const checkoutBtn = document.getElementById('checkout-btn');
+    if (checkoutBtn) {
+        checkoutBtn.addEventListener('click', function(e) {
+            e.preventDefault();
+            checkout();
+        });
+    }
+    
+    console.log("✅ Обработчики корзины настроены");
+}
+
+// ===== ОБРАБОТЧИКИ ДЛЯ СТРАНИЦЫ СКЛАДА =====
+function initStoragePage() {
+    console.log("📦 Инициализация страницы склада");
+    
+    // Загружаем корзину если пользователь авторизован
+    if (window.Telegram && Telegram.WebApp && Telegram.WebApp.initDataUnsafe?.user) {
+        const user = Telegram.WebApp.initDataUnsafe.user;
+        loadCartFromBackend(user.id.toString());
+    }
+    
+    // Обновляем интерфейс
+    if (typeof renderStorageCart === 'function') {
+        renderStorageCart();
+    }
+    if (typeof updateStorageTotal === 'function') {
+        updateStorageTotal();
+    }
+}
+
+// ===== ОБНОВЛЕНИЕ БЕЙДЖА СКЛАДА =====
+function updateStorageBadge() {
+    const totalItems = cart.reduce((total, item) => total + (item.quantity || 1), 0);
+    const storageBadge = document.getElementById('storageCount');
+    
+    if (storageBadge) {
+        storageBadge.textContent = totalItems > 0 ? totalItems : '';
+        storageBadge.style.display = totalItems > 0 ? 'flex' : 'none';
+    }
+}
+
+// ===== ОБНОВЛЕНИЕ СТРАНИЦЫ СКЛАДА =====
+function updateStoragePage() {
+    const storagePage = document.getElementById('storage-page');
+    if (!storagePage || storagePage.style.display === 'none') {
+        return;
+    }
+    
+    const container = document.getElementById('cart-items');
+    if (!container) {
+        return;
+    }
+    
+    container.innerHTML = '';
+    
+    if (window.cart.length === 0) {
+        container.innerHTML = '<div class="empty-cart">Склад пуст</div>';
+        return;
+    }
+    
+    window.cart.forEach(function(item) {
+        var itemDiv = document.createElement('div');
+        itemDiv.className = 'cart-item';
+        
+        var wrapper = document.createElement('div');
+        wrapper.style.display = 'flex';
+        wrapper.style.alignItems = 'center';
+        wrapper.style.gap = '15px';
+        wrapper.style.padding = '10px';
+        wrapper.style.border = '2px solid red';
+        wrapper.style.borderRadius = '8px';
+        wrapper.style.margin = '5px 0';
+        
+        var image = document.createElement('img');
+        image.src = item.image || '';
+        image.style.width = '50px';
+        image.style.height = '50px';
+        image.style.objectFit = 'cover';
+        image.style.borderRadius = '6px';
+        image.alt = item.name || 'Товар';
+        
+        var content = document.createElement('div');
+        
+        var name = document.createElement('div');
+        name.style.fontWeight = 'bold';
+        name.textContent = item.name || 'Товар';
+        
+        var price = document.createElement('div');
+        price.textContent = 'Цена: ' + (item.price || 0).toLocaleString() + ' ₽';
+        
+        var quantity = document.createElement('div');
+        quantity.textContent = 'Количество: ' + (item.quantity || 1);
+        
+        content.appendChild(name);
+        content.appendChild(price);
+        content.appendChild(quantity);
+        
+        wrapper.appendChild(image);
+        wrapper.appendChild(content);
+        itemDiv.appendChild(wrapper);
+        container.appendChild(itemDiv);
+    });
+}
+
+// ======================== //
+//   СОХРАНЕНИЕ ПОЛЬЗОВАТЕЛЯ //
+// ======================== //
+async function saveUserToBackend(user) {
+    try {
+        // Получаем текущий баланс из localStorage
+        const currentBalance = parseInt(/* backendBalance */  '0');
+        
+        const userData = {
+            id: user.id,
+            telegramId: user.id,
+            username: user.username || '',
+            firstName: user.first_name || '',
+            lastName: user.last_name || '',
+            balance: currentBalance, // ← ОТПРАВЛЯЕМ ТЕКУЩИЙ БАЛАНС!
+            avatarUrl: user.photo_url || null
+        };
+
+        console.log("📡 Sending user to backend with balance:", currentBalance);
+
+        const response = await fetch(`${BACKEND_URL}/users`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(userData)
+        });
+
+        if (!response.ok) throw new Error("Failed to save user");
+
+        const result = await response.json();
+        localStorage.setItem('backend_user', JSON.stringify(result));
+
+        console.log("✅ User saved to backend with balance:", result.balance);
+
+    } catch (error) {
+        console.error("❌ Backend user save error:", error);
+    }
+}
+
+// ======================== //
+//   ЗАГРУЗКА БАЛАНСА      //
+// ======================== //
+async function loadBalanceFromBackend(telegramId) {
+    try {
+        const response = await fetch(`${BACKEND_URL}/users/${telegramId}/balance`);
+        if (!response.ok) throw new Error("Balance load failed");
+
+        const data = await response.json();
+        const balance = data.balance || 0;
+        
+        document.getElementById('balance').textContent = balance;
+        // removed localStorage balance save
+        
+        console.log("💰 Balance loaded:", balance);
+
+    } catch (error) {
+        console.error("❌ Balance load error:", error);
+        document.getElementById('balance').textContent = '0';
+    }
+}
+
+// ===== ПРОВЕРКА СОЕДИНЕНИЯ С БЭКЕНДОМ =====
+async function checkBackendConnection() {
+  try {
+    console.log("🔗 Проверка соединения с бэкендом...");
+    
+    const response = await fetch(`${BACKEND_URL}/health`, {
+      method: "GET",
+      headers: { "Accept": "application/json" }
+    });
+    
+    if (response.ok) {
+      const data = await response.json();
+      console.log("✅ Бэкенд доступен:", data);
+      return true;
+    } else {
+      console.warn("⚠️ Бэкенд недоступен:", response.status);
+      return false;
+    }
+  } catch (error) {
+    console.error("❌ Ошибка соединения с бэкендом:", error);
+    return false;
+  }
+}
+
+// ===== АВТОМАТИЧЕСКАЯ ПРОВЕРКА ПРИ ЗАГРУЗКЕ =====
+document.addEventListener('DOMContentLoaded', async function() {
+    console.log("📱 Приложение загружается...");
+    
+    // Проверяем соединение
+    const isConnected = await checkBackendConnection();
+    
+    if (!isConnected) {
+        showToast('Нет соединения с сервером. Работаем в оффлайн режиме.');
+    }
+    
+    // Инициализируем приложение
+    initializeApp();
+});
+
+// ===== ДОБАВЛЕНИЕ В КОРЗИНУ =====
+async function addToCart(productId) {
+  try {
+    const user = Telegram.WebApp.initDataUnsafe?.user;
+    if (!user) {
+      showToast('❌ Нет пользователя');
+      return;
+    }
+
+    const product = productsData.find(p => p.id === productId);
+    if (!product) {
+      showToast('❌ Товар не найден');
+      return;
+    }
+
+    const telegramId = user.id.toString();
+
+    // Передаем ВСЕ данные товара на бэкенд
+    const response = await fetch(`${BACKEND_URL}/cart/add`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        telegramId: telegramId,
+        productId: product.id,
+        name: product.title,
+        title: product.title,
+        price: product.price,
+        image: product.image,
+        description: product.description,
+        category: product.category,
+        quantity: 1
+      })
+    });
+
+    if (!response.ok) throw new Error("Ошибка добавления товара");
+
+    console.log("✅ Товар добавлен на сервер");
+    await loadCartFromBackend();
+    updateProductButton(productId);
+    showToast('Товар добавлен!');
+
+  } catch (error) {
+    console.error("❌ Ошибка добавления в склад:", error);
+    showToast('Ошибка добавления');
+  }
+}
+
+// ===== ГЛОБАЛЬНАЯ КОРЗИНА =====
+window.cart = [];
+
+// ===== ЗАГРУЗКА КОРЗИНЫ С СЕРВЕРА =====
+async function loadCartFromBackend() {
+  try {
+    const user = Telegram.WebApp.initDataUnsafe?.user;
+    if (!user) return;
+
+    const telegramId = user.id.toString();
+    const response = await fetch(`${API_ENDPOINTS.CART_GET}?telegramId=${telegramId}`);
+
+    if (!response.ok) throw new Error("Ошибка загрузки корзины");
+
+    const data = await response.json();
+
+    window.cart = data.cart || [];
+    updateCartUI();
+    updateProductButtons();
+
+    console.log("🛒 Склад обновлен:", window.cart);
+
+  } catch (error) {
+    console.error("❌ Ошибка загрузки корзины:", error);
+    showToast('Ошибка загрузки корзины');
+  }
+}
+
+// ===== ДОБАВЛЕНИЕ КНОПКИ DEBUG =====
+function addDebugButton() {
+    const debugBtn = document.createElement('button');
+    debugBtn.textContent = '';
+    debugBtn.style.position = 'fixed';
+    debugBtn.style.top = '';
+    debugBtn.style.right = '';
+    debugBtn.style.zIndex = '';
+    debugBtn.style.padding = '';
+    debugBtn.style.background = '';
+    debugBtn.style.color = '';
+    debugBtn.style.border = '';
+    debugBtn.style.borderRadius = '';
+    debugBtn.onclick = debugCart;
+    document.body.appendChild(debugBtn);
+    
+    const loadBtn = document.createElement('button');
+    loadBtn.textContent = '';
+    loadBtn.style.position = 'fixed';
+    loadBtn.style.top = '';
+    loadBtn.style.right = '';
+    loadBtn.style.zIndex = '';
+    loadBtn.style.padding = '';
+    loadBtn.style.background = '';
+    loadBtn.style.color = '';
+    loadBtn.style.border = 'none';
+    loadBtn.style.borderRadius = '5px';
+    loadBtn.onclick = loadCartFromBackend;
+    document.body.appendChild(loadBtn);
+}
+
+function updateCartUI() {
+    // 1. Обновляем счетчик на иконке корзины
+    updateCartIconCount();
+    
+    // 2. Обновляем страницу склада, если она открыта
+    if (isStoragePageVisible()) {
+        renderStorageCart();
+        updateStorageTotal();
+    }
+    
+    // 3. Обновляем кнопки товаров (меняем "В корзину" на "✓ В корзине")
+    updateProductButtons();
+}
+
+// ===== ПРОСТОЕ ОТОБРАЖЕНИЕ КОРЗИНЫ =====
+function renderStorageCart() {
+    const container = document.getElementById('cart-items');
+    if (!container) return;
+    
+    if (window.cart.length === 0) {
+        container.innerHTML = '<div class="empty-cart">Склад пуст</div>';
+        return;
+    }
+    
+    let html = '';
+    window.cart.forEach(function(item) {
+        html += '<div class="cart-item">';
+        html += '<div style="display:flex;align-items:center;gap:15px;padding:10px;border:2px solid white;border-radius:8px;margin:5px 0;">';
+        html += '<img src="' + (item.image || '') + '" style="width:50px;height:50px;object-fit:cover;border-radius:6px" alt="' + (item.name || 'Товар') + '">';
+        html += '<div>';
+        html += '<div style="font-weight:bold">' + (item.name || item.title || 'Товар') + '</div>';
+        html += '<div>Цена: ' + (item.price || 0).toLocaleString() + ' ₽</div>';
+        html += '<div>Количество: ' + (item.quantity || 1) + '</div>';
+        if (item.description) {
+            html += '<div style="color:#666;font-size:12px">' + item.description + '</div>';
+        }
+        html += '</div>';
+        html += '</div>';
+        html += '</div>';
+    });
+    
+    container.innerHTML = html;
+}
+
+// ===== ДЕБАГ ФУНКЦИИ =====
+function debugCart() {
+    console.log('=== ДЕБАГ КОРЗИНЫ ===');
+    console.log('window.cart:', window.cart);
+    console.log('Длина:', window.cart.length);
+    loadCartFromBackend();
+}
+
+// ===== ПРОСТОЕ УДАЛЕНИЕ =====
+async function removeFromCart(productId) {
+    try {
+        const user = Telegram.WebApp.initDataUnsafe?.user;
+        if (!user) return;
+
+        const telegramId = user.id.toString();
+        
+        await fetch(`${BACKEND_URL}/cart/remove`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ 
+                telegramId: telegramId, 
+                productId: productId 
+            })
+        });
+        
+        // ПРОСТО ПЕРЕЗАГРУЖАЕМ КОРЗИНУ
+        await loadCartFromBackend();
+        showToast('Товар удален');
+
+    } catch (error) {
+        console.error("Ошибка:", error);
+    }
+}
+
+
+// ===== ИНИЦИАЛИЗАЦИЯ =====
+function initializeApp() {
+    console.log('Инициализация приложения');
+    
+    if (window.Telegram && Telegram.WebApp) {
+        Telegram.WebApp.ready();
+        Telegram.WebApp.expand();
+        
+        // Ждем 2 секунды и грузим корзину
+        setTimeout(function() {
+            loadCartFromBackend();
+        }, 2000);
+    }
+}
+
+// ===== ЗАПУСК =====
+document.addEventListener('DOMContentLoaded', function() {
+    initializeApp();
+    
+    // Добавляем кнопку дебага
+    var debugBtn = document.createElement('button');
+    debugBtn.textContent = '';
+    debugBtn.style.position = 'fixed';
+    debugBtn.style.top = '10px';
+    debugBtn.style.right = '';
+    debugBtn.style.background = '';
+    debugBtn.style.color = '';
+    debugBtn.style.padding = '';
+    debugBtn.style.zIndex = '';
+    debugBtn.onclick = debugCart;
+    document.body.appendChild(debugBtn);
+});
+
+// ===== ГЛОБАЛЬНЫЕ ФУНКЦИИ =====
+window.addToCart = addToCart;
+window.loadCartFromBackend = loadCartFromBackend;
+window.debugCart = debugCart;
+
+// ===== ПЕРЕХОД НА СКЛАД =====
+function showStoragePage() {
+    // Показываем страницу склада
+    document.getElementById('storage-page').style.display = 'block';
+    // Скрываем другие страницы
+    document.getElementById('main-page').style.display = 'none';
+    document.getElementById('cabinet-page').style.display = 'none';
+    
+    // Обновляем склад
+    updateStoragePage();
+}
+
+// ===== ЗАПУСК =====
+document.addEventListener('DOMContentLoaded', initializeApp);
+
+// ===== ДЕЛАЕМ ФУНКЦИИ ДОСТУПНЫМИ =====
+window.addToCart = addToCart;
+window.loadCartFromBackend = loadCartFromBackend;
+window.showStoragePage = showStoragePage;
+
+// ЗАПУСКАЕМ
+document.addEventListener('DOMContentLoaded', function() {
+    if (window.Telegram && Telegram.WebApp) {
+        initializeApp();
+    }
+});
+
+// ДЕЛАЕМ ФУНКЦИИ ГЛОБАЛЬНЫМИ ДЛЯ HTML
+window.addToCart = addToCart;
+window.loadCartFromBackend = loadCartFromBackend;
+
+ preloadProductsStyles();
+
+// Запускаем при загрузке
+document.addEventListener('DOMContentLoaded', initApp);
+
+// ===== ЗАПУСК =====
+document.addEventListener('DOMContentLoaded', initializeApp);
+
+// Глобальные функции для debug
+window.debugCart = debugCart;
+window.loadCartFromBackend = loadCartFromBackend;
+window.renderStorageCart = renderStorageCart;
+
+// Запускаем
+document.addEventListener('DOMContentLoaded', initializeApp);
+
+// ===== ОБНОВЛЕННАЯ ФУНКЦИЯ ОЧИСТКИ КОРЗИНЫ =====
+async function clearCart() {
+  try {
+    const user = Telegram.WebApp.initDataUnsafe?.user;
+    if (!user) return;
+
+    const telegramId = user.id.toString();
+    const response = await fetch(`${BACKEND_URL}/cart/clear`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ telegramId: telegramId })
+    });
+
+    const responseData = await response.json();
+    console.log("📥 Ответ от очистки корзины:", responseData);
+    
+    if (responseData.success) {
+      showToast('Склад очищен');
+      
+      // ОБНОВЛЯЕМ КОРЗИНУ ИЗ ОТВЕТА СЕРВЕРА
+      if (Array.isArray(responseData.cart)) {
+        cart = responseData.cart;
+        updateCartUI();
+      } else {
+        await loadCartFromBackend();
+      }
+    } else {
+      showToast(responseData.error || 'Ошибка при очистке корзины');
+    }
+    
+  } catch (error) {
+    console.error("❌ Ошибка очистки корзины:", error);
+    showToast('Ошибка при очистке корзины');
+  }
+}
+
+// ===== КНОПКИ =====
+function updateProductButton(productId) {
+  const btns = document.querySelectorAll(`button[onclick="addToCart(${productId})"]`);
+  btns.forEach(btn => {
+    btn.textContent = '✓ В корзине';
+    btn.style.backgroundColor = '#4CAF50';
+    btn.style.color = 'white';
+    btn.disabled = true;
+  });
+}
+
+function updateProductButtons() {
+  const ids = window.cart.map(item => item.productId);
+  ids.forEach(pid => updateProductButton(pid));
+}
+
+// ===== СИНХРОНИЗАЦИЯ КНОПОК ПРИ ОБНОВЛЕНИИ КОРЗИНЫ =====
+function updateProductButtons() {
+  const productIdsInCart = window.cart.map(item => item.productId);
+  productIdsInCart.forEach(pid => updateProductButton(pid));
+}
+
+function updateCartIconCount() {
+  const totalItems = cart.reduce((total, item) => total + (item.quantity || 1), 0);
+  
+  // Обновляем бейдж в навигации
+  const cartIcon = document.getElementById('cartIcon');
+  if (cartIcon) {
+    const badge = cartIcon.querySelector('.cart-badge') || document.createElement('div');
+    badge.className = 'cart-badge';
+    badge.textContent = totalItems > 0 ? totalItems : '';
+    badge.style.display = totalItems > 0 ? 'flex' : 'none';
+    
+    if (!cartIcon.contains(badge)) {
+      cartIcon.appendChild(badge);
+    }
+  }
+  
+  // Обновляем бейдж склада
+  const storageBadge = document.getElementById('storageCount');
+  if (storageBadge) {
+    storageBadge.textContent = totalItems > 0 ? totalItems : '';
+    storageBadge.style.display = totalItems > 0 ? 'flex' : 'none';
+  }
+}
+
+// ===== ПРОВЕРКИ ВИДИМОСТИ СТРАНИЦ =====
+function isStoragePageVisible() {
+  const storagePage = document.getElementById('storage-page');
+  return storagePage && storagePage.style.display !== 'none';
+}
+
+function isProductsPageVisible() {
+  const productsPage = document.getElementById('products-page');
+  return productsPage && productsPage.style.display !== 'none';
+}
+
+function updateStorageTotal() {
+  const subtotal = cart.reduce((sum, item) => sum + ((item.price || 0) * (item.quantity || 1)), 0);
+  const totalItems = cart.reduce((sum, item) => sum + (item.quantity || 1), 0);
+  
+  // Обновляем элементы на странице склада
+  ['items-count', 'subtotal-value', 'total-value'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      if (id === 'items-count') {
+        el.textContent = totalItems;
+      } else {
+        el.textContent = subtotal.toLocaleString() + ' ₽';
+      }
+    }
+  });
+  
+  // Активируем кнопку оплаты
+  const checkoutBtn = document.getElementById('checkout-btn');
+  if (checkoutBtn) {
+    checkoutBtn.disabled = totalItems === 0;
+  }
+}
+
+// Изменение количества
+async function changeQuantity(productId, change) {
+    const user = Telegram.WebApp.initDataUnsafe?.user;
+    if (!user) return;
+
+    const telegramId = user.id.toString();
+    
+    try {
+        const response = await fetch(`${BACKEND_URL}/cart`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                telegramId: telegramId,
+                productId: productId,
+                quantity: change
+            })
+        });
+
+        if (response.ok) {
+            await loadCartFromBackend(telegramId);
+        } else {
+            throw new Error('Quantity change failed');
+        }
+    } catch (error) {
+        console.error("❌ Change quantity error:", error);
+        showToast('Ошибка изменения количества');
+    }
+}
+
+// ======================== //
+//   РАСЧЕТ СУММЫ КОРЗИНЫ  //
+// ======================== //
+function calculateTotalPrice() {
+    return cart.reduce((total, item) => total + (item.price * item.quantity), 0);
+}
+
+// ===== ОБНОВЛЕНИЕ СЧЕТЧИКА КОРЗИНЫ =====
+function updateCartIconCount() {
+    try {
+        const totalItems = cart.reduce((total, item) => total + (item.quantity || 1), 0);
+        
+        // Обновляем иконку в навигации
+        const cartIcon = document.getElementById('cartIcon');
+        if (cartIcon) {
+            let badge = cartIcon.querySelector('.cart-badge');
+            if (!badge) {
+                badge = document.createElement('div');
+                badge.className = 'cart-badge';
+                badge.style.cssText = 'position: absolute; top: -5px; right: -5px; background: #ff3b30; color: white; border-radius: 50%; width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: bold;';
+                cartIcon.appendChild(badge);
+            }
+            badge.textContent = totalItems > 0 ? totalItems : '';
+            badge.style.display = totalItems > 0 ? 'flex' : 'none';
+        }
+        
+        // Обновляем счетчик в хранилище
+        const storageBadge = document.getElementById('storageCount');
+        if (storageBadge) {
+            storageBadge.textContent = totalItems > 0 ? totalItems : '';
+            storageBadge.style.display = totalItems > 0 ? 'flex' : 'none';
+        }
+        
+    } catch (error) {
+        console.error('❌ Ошибка обновления счетчика корзины:', error);
+    }
+}
+
+// ===== ОБНОВЛЕНИЕ СУММЫ В КОРЗИНЕ =====
+function updateStorageTotal() {
+    try {
+        const subtotal = cart.reduce((sum, item) => sum + (item.price * (item.quantity || 1)), 0);
+        const totalItems = cart.reduce((sum, item) => sum + (item.quantity || 1), 0);
+        
+        // Обновляем элементы на странице если они существуют
+        const itemsCountEl = document.getElementById('items-count');
+        const subtotalEl = document.getElementById('subtotal-value');
+        const totalEl = document.getElementById('total-value');
+        
+        if (itemsCountEl) itemsCountEl.textContent = totalItems;
+        if (subtotalEl) subtotalEl.textContent = subtotal.toLocaleString() + ' ₽';
+        if (totalEl) totalEl.textContent = subtotal.toLocaleString() + ' ₽';
+        
+        // Активируем кнопку оплаты если есть товары
+        const checkoutBtn = document.getElementById('checkout-btn');
+        if (checkoutBtn) {
+            checkoutBtn.disabled = totalItems === 0;
+        }
+        
+    } catch (error) {
+        console.error('❌ Ошибка обновления суммы корзины:', error);
+    }
+}
+
+// ===== ОБНОВЛЕНИЕ СУММЫ В КОРЗИНЕ =====
+function updateStorageTotal() {
+    try {
+        const subtotal = cart.reduce((sum, item) => sum + (item.price * (item.quantity || 1)), 0);
+        const totalItems = cart.reduce((sum, item) => sum + (item.quantity || 1), 0);
+        
+        // Обновляем элементы на странице если они существуют
+        const itemsCountEl = document.getElementById('items-count');
+        const subtotalEl = document.getElementById('subtotal-value');
+        const totalEl = document.getElementById('total-value');
+        
+        if (itemsCountEl) itemsCountEl.textContent = totalItems;
+        if (subtotalEl) subtotalEl.textContent = subtotal.toLocaleString() + ' ₽';
+        if (totalEl) totalEl.textContent = subtotal.toLocaleString() + ' ₽';
+        
+        // Активируем кнопку оплаты если есть товары
+        const checkoutBtn = document.getElementById('checkout-btn');
+        if (checkoutBtn) {
+            checkoutBtn.disabled = totalItems === 0;
+        }
+        
+    } catch (error) {
+        console.error("❌ Ошибка обновления суммы корзины:", error);
+    }
+}
+
+// ======================== //
+//   ОПЕРАЦИИ С БАЛАНСОМ   //
+// ======================== //
+async function addBalance(amount) {
+    try {
+        const user = Telegram.WebApp.initDataUnsafe?.user;
+        if (!user) {
+            showToast('Требуется авторизация');
+            return false;
+        }
+
+        const response = await fetch(`${BACKEND_URL}/users/${user.id}/balance/add`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ amount: amount })
+        });
+
+        if (response.ok) {
+            const result = await response.json();
+            document.getElementById('balance').textContent = result.newBalance;
+            // removed localStorage balance save
+            
+            // ОБНОВЛЯЕМ ПОЛЬЗОВАТЕЛЯ С НОВЫМ БАЛАНСОМ!
+            await saveUserToBackend(user);
+            
+            showToast('Баланс пополнен на ' + amount + '! 🎉');
+            return true;
+        } else {
+            showToast('Ошибка пополнения баланса');
+            return false;
+        }
+        
+    } catch (error) {
+        console.error("Add balance error:", error);
+        showToast('Ошибка соединения');
+        return false;
+    }
+}
+
+async function subtractBalance(amount) {
+    try {
+        const user = Telegram.WebApp.initDataUnsafe?.user;
+        if (!user) {
+            showToast('Требуется авторизация');
+            return false;
+        }
+
+        const response = await fetch(`${BACKEND_URL}/users/${user.id}/balance/subtract`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ amount: amount })
+        });
+
+        if (response.ok) {
+            const result = await response.json();
+            document.getElementById('balance').textContent = result.newBalance;
+            // removed localStorage balance save
+            
+            // ОБНОВЛЯЕМ ПОЛЬЗОВАТЕЛЯ С НОВЫМ БАЛАНСОМ!
+            await saveUserToBackend(user);
+            
+            return true;
+        } else {
+            showToast('Недостаточно средств');
+            return false;
+        }
+        
+    } catch (error) {
+        console.error("Subtract balance error:", error);
+        showToast('Ошибка списания');
+        return false;
+    }
+}
+
+// ======================== //
+//   ОФОРМЛЕНИЕ ЗАКАЗА     //
+// ======================== //
+// ===== ОБНОВИТЕ функцию checkout =====
+async function checkout() {
+    try {
+        const user = Telegram.WebApp.initDataUnsafe?.user;
+        if (`!user  cart.length === 0`) {
+            showToast('Склад пуст или требуется авторизация');
+            return;
+        }
+
+        const totalPrice = calculateTotalPrice();
+        const currentBalance = parseInt(/* backendBalance */  '0');
+
+        // Проверяем баланс
+        if (currentBalance < totalPrice) {
+            showToast('Недостаточно средств на балансе');
+            return;
+        }
+
+        // Списываем средства
+        const success = await subtractBalance(totalPrice);
+        
+        if (success) {
+            // Отправляем заказ на сервер
+            const response = await fetch(`${BACKEND_URL}/orders`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    telegramId: user.id.toString(),
+                    items: cart,
+                    total: totalPrice,
+                    status: 'completed'
+                })
+            });
+
+            if (response.ok) {
+                // Очищаем корзину после успешного заказа
+                await clearCart();
+                showToast('Заказ успешно оформлен! 🎉');
+            } else {
+                showToast('Ошибка оформления заказа');
+            }
+        }
+    } catch (error) {
+        console.error("❌ Checkout error:", error);
+        showToast('Ошибка при оформлении заказа');
+    }
+}
+
+// ======================== //
+//   ОБРАБОТКА ОШИБОК      //
+// ======================== //
+function showFatalError(message) {
+    const mainContent = document.querySelector('.main-content');
+    const errorDiv = document.createElement('div');
+    
+    errorDiv.className = 'fatal-error';
+    errorDiv.innerHTML = `
+        <div style="text-align: center; padding: 40px 20px;">
+            <div style="font-size: 48px; margin-bottom: 20px;">🚫</div>
+            <h2 style="color: #ff3b30; margin-bottom: 15px;">Ошибка</h2>
+            <p style="color: #666; line-height: 1.5; margin-bottom: 20px;">${message}</p>
+            <p style="color: #888; font-size: 14px;">Откройте это приложение через Telegram</p>
+        </div>
+    `;
+    
+    if (mainContent) {
+        mainContent.innerHTML = '';
+        mainContent.appendChild(errorDiv);
+    } else {
+        document.body.innerHTML = errorDiv.innerHTML;
+    }
+    
+    const bottomNav = document.querySelector('.bottom-nav');
+    if (bottomNav) {
+        bottomNav.style.display = 'none';
+    }
+}
+
+function showToast(message) {
+    let toast = document.getElementById('global-toast');
+    if (!toast) {
+        toast = document.createElement('div');
+        toast.id = 'global-toast';
+        toast.style.cssText = `
+            position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%) translateY(100px);
+            background: rgba(0, 0, 0, 0.8); color: white; padding: 12px 24px; border-radius: 10px;
+            z-index: 10000; opacity: 0; transition: all 0.4s; font-size: 14px; text-align: center;
+            max-width: 80%;
+        `;
+        document.body.appendChild(toast);
+    }
+    
+    toast.textContent = message;
+    toast.style.opacity = '1';
+    toast.style.transform = 'translateX(-50%) translateY(0)';
+    
+    setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateX(-50%) translateY(100px)';
+    }, 2000);
+}
+
+function triggerVibration() {
+    if (navigator.vibrate) {
+        navigator.vibrate(50);
+    }
+}
+
+// ===== ДОБАВЬТЕ эту функцию для обработки ошибок =====
+async function handleBackendError(response, context) {
+    if (!response.ok) {
+        const errorText = await response.text();
+        console.error(`❌ ${context} error:, response.status, errorText`);
+        
+        if (response.status === 404) {
+            showToast('Сервер недоступен');
+        } else if (response.status >= 500) {
+            showToast('Ошибка сервера');
+        } else {
+            showToast('Ошибка соединения');
+        }
+        
+        throw new Error(`${context} failed: ${response.status}`);
+    }
+    return response;
+}
+
+
+// ===== ОБНОВЛЕНИЕ КОРЗИНЫ ПРИ ВОЗВРАЩЕНИИ НА СТРАНИЦУ =====
+document.addEventListener('visibilitychange', function() {
+    if (document.visibilityState === 'visible') {
+        if (window.Telegram && Telegram.WebApp && Telegram.WebApp.initDataUnsafe?.user) {
+            const user = Telegram.WebApp.initDataUnsafe.user;
+            loadCartFromBackend(user.id.toString());
+        }
+    }
+});
+
+// Автоматически инициализируем приложение
+document.addEventListener('DOMContentLoaded', function() {
+    console.log("📱 Приложение загружается...");
+    initializeApp();
+});
+
+// ======================== //
+//   СТАРТ                 //
+// ======================== //
+document.addEventListener('DOMContentLoaded', function () {
+    console.log("🚀 DOM loaded, initializing...");
+    
+    // Загружаем корзину из localStorage при запуске
+    try {
+        const savedCart = localStorage.getItem('userCart');
+        if (savedCart) {
+            // Используем существующую переменную cart
+            const parsedCart = JSON.parse(savedCart);
+            cart.length = 0; // Очищаем массив
+            cart.push(...parsedCart); // Заполняем данными
+            updateCartIconCount();
+        }
+    } catch (error) {
+        console.error("❌ Error loading cart from localStorage:", error);
+        cart.length = 0; // Очищаем массив при ошибке
+    }
+    
+    if (window.Telegram && Telegram.WebApp) {
+        initUserData();
+    } else {
+        showFatalError("Это приложение работает только внутри Telegram");
+    }
+   // Инициализация свайпов
+  initSwipeHandlers();
+  
+  // Инициализация страницы пополнения
+  initPaymentPage();
+  
+  // Инициализация склада при загрузке, если он видим
+  if (document.getElementById('storage-page').style.display !== 'none') {
+    initStoragePage();
+    updateStorageBadge();
+    }
+});
+
+// Верхнее меню (вкладки)
+const tabItems = document.querySelectorAll('.tab-item[data-tab]');
+const tabContents = document.querySelectorAll('.tab-content');
+
+tabItems.forEach(tab => {
+  tab.addEventListener('click', () => {
+    tabItems.forEach(t => t.classList.remove('active'));
+    tabContents.forEach(c => c.classList.remove('active'));
+
+    tab.classList.add('active');
+    const target = tab.getAttribute('data-tab');
+    document.getElementById(target).classList.add('active');
+  });
+});
+
+// Поиск (главная страница)
+const searchInput = document.getElementById("searchInput");
+const searchContainer = document.getElementById("searchContainer");
+const cancelButton = document.getElementById("cancelButton");
+
+searchInput.addEventListener("focus", () => {
+  cancelButton.classList.add("visible");
+});
+
+cancelButton.addEventListener("click", () => {
+  searchInput.value = "";
+  searchInput.blur();
+  cancelButton.classList.remove("visible");
+  removeGlow();
+});
+
+searchInput.addEventListener("blur", () => {
+  setTimeout(() => {
+    if (searchInput.value.trim() === "") {
+      cancelButton.classList.remove("visible");
+      removeGlow();
+    }
+  }, 150);
+});
+
+searchInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    if (searchInput.value.trim() !== "") {
+      startGlow();
+    }
+  }
+});
+
+function startGlow() {
+  searchContainer.classList.add("glowing");
+  setTimeout(() => {
+    removeGlow();
+  }, 1500);
+}
+
+function removeGlow() {
+  searchContainer.classList.remove("glowing");
+}
+
+// Дождь (главная страница)
+const rainContainer = document.querySelector('.rain');
+const dropsCount = 100;
+
+for(let i = 0; i < dropsCount; i++) {
+  const drop = document.createElement('div');
+  drop.classList.add('drop');
+  drop.style.left = Math.random() * 100 + 'vw';
+  drop.style.animationDuration = (0.5 + Math.random()) + 's';
+  drop.style.animationDelay = (Math.random() * 5) + 's';
+  const width = 1 + Math.random() * 2;
+  drop.style.width = width + 'px';
+  drop.style.height = 10 + Math.random() * 15 + 'px';
+  rainContainer.appendChild(drop);
+}
+
+// Карусель (главная страница)
+const carousel = document.getElementById('carousel');
+const cards = carousel.querySelectorAll('.card');
+let index = 0;
+
+function updateDots() {
+  cards.forEach((card, cardIndex) => {
+    const dots = card.querySelectorAll('.dot');
+    dots.forEach((dot, i) => {
+      dot.classList.toggle('active', i === index);
+    });
+  });
+}
+
+function scrollToCard(i) {
+  const card = cards[i];
+  if (card) {
+    carousel.scrollTo({
+      left: card.offsetLeft,
+      behavior: 'smooth',
+    });
+    index = i;
+    updateDots();
+  }
+}
+
+setInterval(() => {
+  index = (index + 1) % cards.length;
+  scrollToCard(index);
+}, 4000);
+
+carousel.addEventListener('scroll', () => {
+  const scrollLeft = carousel.scrollLeft;
+  let closestIndex = 0;
+  let minDiff = Infinity;
+  cards.forEach((card, i) => {
+    const diff = Math.abs(card.offsetLeft - scrollLeft);
+    if (diff < minDiff) {
+      minDiff = diff;
+      closestIndex = i;
+    }
+  });
+  index = closestIndex;
+  updateDots();
+});
+
+cards.forEach((card, cardIndex) => {
+  const dots = card.querySelectorAll('.dot');
+  dots.forEach((dot, dotIndex) => {
+    dot.addEventListener('click', () => {
+      scrollToCard(dotIndex);
+    });
+  });
+});
+
+const observer = new IntersectionObserver(entries => {
+  entries.forEach(entry => {
+    if (entry.isIntersecting) {
+      entry.target.classList.add('visible');
+    }
+  });
+});
+cards.forEach(card => observer.observe(card));
+
+updateDots();
+
+// Логика пиратской карьеры
+const careerDescriptions = {
+  "Юнга": "Ты только что прибыл на корабль! Начало пиратского пути.",
+  "Крыса трюма": "Ты уже освоился на судне, но пока прячешься в трюме.",
+  "Корсар": "Ты стал настоящим пиратом и уже участвуешь в абордаже.",
+  "Штурман": "Ты прокладываешь курс команды и ведёшь корабль вперёд.",
+  "Бывалый пёс": "Ты повидал штормы, битвы и сокровища. Опытный ветеран!"
+};
+
+function changeLevel(level, buttonElement) {
+  const levelLabel = document.getElementById('level-label');
+  levelLabel.textContent = level;
+
+  const buttons = document.querySelectorAll('.career-button');
+  buttons.forEach(btn => btn.classList.remove('active'));
+  buttonElement.classList.add('active');
+
+  // Показываем попап с описанием уровня
+  openCareerPopup(level);
+  triggerVibration();
+}
+
+function openCareerPopup(level) {
+  const overlay = document.getElementById('career-popup-overlay');
+  const title = document.getElementById('career-title');
+  const text = document.getElementById('career-text');
+  title.textContent = level;
+  text.textContent = careerDescriptions[level] || 'Информация отсутствует';
+  overlay.style.display = 'flex';
+  triggerVibration();
+}
+
+function closeCareerPopup() {
+  const overlay = document.getElementById('career-popup-overlay');
+  overlay.style.display = 'none';
+}
+
+// Логика календаря расходов
+let currentDate = new Date();
+
+function initExpensesCalendar() {
+  updateCalendar();
+  // Здесь можно добавить загрузку данных о расходах
+}
+
+function updateCalendar() {
+  const year = currentDate.getFullYear();
+  const month = currentDate.getMonth();
+  
+  document.getElementById('current-month').textContent = 
+    new Date(year, month).toLocaleDateString('ru-RU', { 
+      month: 'long', 
+      year: 'numeric' 
+    });
+  
+  const firstDay = new Date(year, month, 1);
+  const lastDay = new Date(year, month + 1, 0);
+  
+  const calendarBody = document.getElementById('calendar-body');
+  calendarBody.innerHTML = '';
+  
+  let date = 1;
+  for (let i = 0; i < 6; i++) {
+    if (date > lastDay.getDate()) break;
+    
+    const row = document.createElement('tr');
+    
+    for (let j = 0; j < 7; j++) {
+      const cell = document.createElement('td');
+      
+      if (i === 0 && j < firstDay.getDay()) {
+        // Пустые ячейки перед первым днем месяца
+        cell.textContent = '';
+      } else if (date > lastDay.getDate()) {
+        // Пустые ячейки после последнего дня месяца
+        cell.textContent = '';
+      } else {
+        cell.textContent = date;
+        
+        // Подсветка текущего дня
+        const today = new Date();
+        if (date === today.getDate() && 
+            month === today.getMonth() && 
+            year === today.getFullYear()) {
+          cell.style.border = '1px solid #d4af37';
+          cell.style.boxShadow = '0 0 5px #d4af37';
+        }
+        
+        date++;
+      }
+      row.appendChild(cell);
+    }
+    
+    calendarBody.appendChild(row);
+  }
+}
+
+function prevMonth() {
+  currentDate.setMonth(currentDate.getMonth() - 1);
+  updateCalendar();
+  triggerVibration();
+}
+
+function nextMonth() {
+  currentDate.setMonth(currentDate.getMonth() + 1);
+  updateCalendar();
+  triggerVibration();
+}
+
+// Навигация между страницами
+const mainPage = document.getElementById('main-page');
+const cabinetPage = document.getElementById('cabinet-page');
+const treasurePage = document.getElementById('treasure-page');
+const storagePage = document.getElementById('storage-page');
+const paymentPage = document.getElementById('payment-page');
+const navItems = document.querySelectorAll('.bottom-nav .nav-item');
+const reviewsPage = document.getElementById('reviews-page');
+
+// ===== ОБНОВЛЕННАЯ ФУНКЦИЯ ПОКАЗА СТРАНИЦ =====
+function showPage(pageElement) {
+    if (!pageElement) return;
+    
+    // Скрываем все страницы
+    const allPages = [mainPage, cabinetPage, treasurePage, storagePage, paymentPage, reviewsPage];
+    allPages.forEach(page => {
+        if (page) page.style.display = 'none';
+    });
+    
+    // Показываем нужную страницу
+    pageElement.style.display = 'block';
+    
+    // Для страницы клада используем flex
+    if (pageElement.id === 'treasure-page') {
+        pageElement.style.display = 'flex';
+    }
+    
+    // Инициализируем склад при его открытии
+    if (pageElement.id === 'storage-page') {
+        initStoragePage();
+    }
+    
+    // ОБНОВЛЯЕМ НАВИГАЦИЮ ПРИ КЛИКЕ
+    updateActiveNavForPage(pageElement.id);
+    
+    // Вибрация
+    if (typeof triggerVibration === 'function') {
+        triggerVibration();
+    }
+}
+
+// ===== ОБНОВЛЕНИЕ НАВИГАЦИИ ДЛЯ КОНКРЕТНОЙ СТРАНИЦЫ =====
+function updateActiveNavForPage(pageId) {
+    const navItems = document.querySelectorAll('.nav-item');
+    
+    // Убираем активный класс у всех
+    navItems.forEach(item => {
+        item.classList.remove('active');
+    });
+    
+    // Определяем какая кнопка должна быть активной
+    let activeNavId = '';
+    
+    switch(pageId) {
+        case 'main-page':
+        case 'treasure-page':
+            activeNavId = 'treasure-nav-item';
+            break;
+        case 'cabinet-page':
+            activeNavId = 'cabinet-nav-item';
+            break;
+        case 'storage-page':
+            activeNavId = 'storage-nav-item';
+            break;
+    }
+    
+    // Добавляем активный класс нужной кнопке
+    if (activeNavId) {
+        const activeNav = document.getElementById(activeNavId);
+        if (activeNav) {
+            activeNav.classList.add('active');
+        }
+    }
+    
+    // ОБНОВЛЯЕМ ТЕКСТ/СТРЕЛКУ FOLLENSHAID
+    updateNavigationIcon(pageId);
+}
+
+// ===== ПРАВИЛЬНЫЕ ОБРАБОТЧИКИ ДЛЯ НАВИГАЦИИ =====
+document.getElementById('cabinet-nav-item').addEventListener('click', function(e) {
+    e.preventDefault();
+    showPage(cabinetPage);
+});
+
+document.getElementById('treasure-nav-item').addEventListener('click', function(e) {
+    e.preventDefault();
+    // Показываем главную страницу при клике на сокровище
+    showPage(mainPage);
+});
+
+document.getElementById('storage-nav-item').addEventListener('click', function(e) {
+    e.preventDefault();
+    showPage(storagePage);
+});
+
+// Обработчики для кнопок на странице клада
+document.querySelectorAll('.treasure-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    triggerVibration();
+    window.open(`https://t.me/FOLLENSHAIDbot?startapp=treasure_${btn.textContent.toLowerCase()}`, '_blank');
+  });
+});
+
+// Инициализация - показываем главную страницу по умолчанию
+showPage(mainPage);
+
+// Функции для страницы расходов
+function goBackToCabinet() {
+  document.getElementById('expenses-page').style.display = 'none';
+  triggerVibration();
+}
+
+// Обработчик для кнопки "Расходы" в каюте
+document.querySelector('.info-box.clickable').addEventListener('click', function(e) {
+  e.preventDefault();
+  document.getElementById('expenses-page').style.display = 'block';
+  triggerVibration();
+  
+  // Инициализация календаря расходов (если нужно)
+  initExpensesCalendar();
+});
+
+// Функция для возврата в каюту
+function goBackToCabinet() {
+  document.getElementById('profile-page').style.display = 'none';
+  document.getElementById('cabinet-page').style.display = 'block';
+  triggerVibration();
+}
+
+// Обработчик для кнопки "Управление профилем" в каюте
+document.querySelector('button[onclick="showProfilePage()"]').addEventListener('click', function(e) {
+  e.preventDefault();
+  document.getElementById('profile-page').style.display = 'block';
+  document.getElementById('cabinet-page').style.display = 'none';
+  triggerVibration();
+});
+
+function handleProfileClick(action) {
+  triggerVibration();
+  if (typeof action === 'string' && action.startsWith('http')) {
+    window.open(action, '_blank');
+  } else {
+    // Другая обработка клика
+  }
+}
+
+// Управление страницами
+function showExpensesPage() {
+  document.getElementById('expenses-page').style.display = 'block';
+  document.getElementById('cabinet-page').style.display = 'none';
+  triggerVibration();
+  initExpensesCalendar();
+}
+
+function hideExpensesPage() {
+  document.getElementById('expenses-page').style.display = 'none';
+  document.getElementById('cabinet-page').style.display = 'block';
+  triggerVibration();
+}
+
+function showProfilePage() {
+  document.getElementById('profile-page').style.display = 'block';
+  document.getElementById('cabinet-page').style.display = 'none';
+  triggerVibration();
+}
+
+function hideProfilePage() {
+  document.getElementById('profile-page').style.display = 'none';
+  document.getElementById('cabinet-page').style.display = 'block';
+  triggerVibration();
+}
+
+function hideReviewsPage() {
+  document.getElementById('expenses-page').style.display = 'none';
+  document.getElementById('cabinet-page').style.display = 'block';
+  triggerVibration();
+}
+
+function showPaymentPage() {
+  showPage(paymentPage);
+  triggerVibration();
+}
+
+function hidePaymentPage() {
+  showPage(cabinetPage);
+  triggerVibration();
+}
+
+function showAddCardModal() {
+  document.getElementById('modal').classList.add('show');
+  document.getElementById('cardNumberInput').focus();
+  // Очищаем поля при открытии
+  document.getElementById('cardNumberInput').value = '';
+  document.getElementById('cardHolderInput').value = '';
+  document.getElementById('cardExpiryInput').value = '';
+  document.getElementById('cardCvcInput').value = '';
+  document.getElementById('cardBrand').textContent = '';
+  document.getElementById('cardBrand').classList.remove('show');
+  triggerVibration();
+}
+
+function hideAddCardModal() {
+  document.getElementById('modal').classList.remove('show');
+}
+
+function handleProfileClick(action) {
+  triggerVibration();
+  if (typeof action === 'string' && action.startsWith('http')) {
+    if (window.Telegram?.WebApp?.openLink) {
+      Telegram.WebApp.openLink(action);
+    } else {
+      window.open(action, '_blank');
+    }
+  } else {
+    console.log("Action:", action);
+  }
+}
+
+// Инициализация страницы пополнения
+function initPaymentPage() {
+  const cardNumberInput = document.getElementById('cardNumberInput');
+  const cardHolderInput = document.getElementById('cardHolderInput');
+  const cardExpiryInput = document.getElementById('cardExpiryInput');
+  const cardCvcInput = document.getElementById('cardCvcInput');
+  const cardBrand = document.getElementById('cardBrand');
+  
+  // Маска для номера карты
+  if (cardNumberInput) {
+    cardNumberInput.addEventListener('input', function(e) {
+      let value = e.target.value.replace(/\D/g, '');
+      
+      // Определяем бренд карты
+      if (/^4/.test(value)) {
+        cardBrand.className = 'card-brand show visa';
+        cardBrand.textContent = 'Visa';
+      } else if (/^5[1-5]/.test(value)) {
+        cardBrand.className = 'card-brand show mastercard';
+        cardBrand.textContent = 'MasterCard';
+      } else if (/^2/.test(value)) {
+        cardBrand.className = 'card-brand show mir';
+        cardBrand.textContent = 'Мир';
+      } else {
+        cardBrand.className = 'card-brand';
+        cardBrand.textContent = '';
+      }
+      
+      // Форматирование номера карты
+      if (value.length > 16) value = value.slice(0, 16);
+      
+      let formattedValue = '';
+      for (let i = 0; i < value.length; i++) {
+        if (i > 0 && i % 4 === 0) formattedValue += ' ';
+        formattedValue += value[i];
+      }
+      
+      e.target.value = formattedValue;
+    });
+  }
+  
+  // Маска для срока действия
+  if (cardExpiryInput) {
+    cardExpiryInput.addEventListener('input', function(e) {
+      let value = e.target.value.replace(/\D/g, '');
+      if (value.length > 4) value = value.slice(0, 4);
+      
+      if (value.length > 2) {
+        e.target.value = value.slice(0, 2) + '/' + value.slice(2);
+      } else {
+        e.target.value = value;
+      }
+    });
+  }
+  
+  // Ограничение CVC
+  if (cardCvcInput) {
+    cardCvcInput.addEventListener('input', function(e) {
+      e.target.value = e.target.value.replace(/\D/g, '').slice(0, 3);
+    });
+  }
+  
+  // Заглавные буквы для имени владельца
+  if (cardHolderInput) {
+    cardHolderInput.addEventListener('input', function(e) {
+      e.target.value = e.target.value.toUpperCase();
+    });
+  }
+  
+  // Обработка формы
+  const paymentForm = document.getElementById('paymentForm');
+  if (paymentForm) {
+    paymentForm.addEventListener('submit', function(e) {
+      e.preventDefault();
+      
+      // Валидация
+      if (!validateCardForm()) return;
+      
+      // Симуляция успешной оплаты
+      const amount = document.getElementById('amountInput').value;
+      simulatePayment(amount);
+    });
+  }
+  
+  // Быстрый выбор суммы
+  document.querySelectorAll('.amount-btn').forEach(btn => {
+    btn.addEventListener('click', function() {
+      document.querySelectorAll('.amount-btn').forEach(b => b.classList.remove('active'));
+      this.classList.add('active');
+      document.getElementById('amountInput').value = this.dataset.amount;
+    });
+  });
+}
+
+// Валидация формы карты
+function validateCardForm() {
+  const cardNumber = document.getElementById('cardNumberInput').value.replace(/\s/g, '');
+  const cardHolder = document.getElementById('cardHolderInput').value;
+  const cardExpiry = document.getElementById('cardExpiryInput').value;
+  const cardCvc = document.getElementById('cardCvcInput').value;
+  
+  if (cardNumber.length !== 16) {
+    showToast('Номер карты должен содержать 16 цифр');
+    return false;
+  }
+  
+  if (!cardHolder || cardHolder.length < 3) {
+    showToast('Введите имя владельца карты');
+    return false;
+  }
+  
+  if (!cardExpiry || !/^\d{2}\/\d{2}$/.test(cardExpiry)) {
+    showToast('Введите корректный срок действия (ММ/ГГ)');
+    return false;
+  }
+  
+  if (!cardCvc || cardCvc.length !== 3) {
+    showToast('Введите корректный CVC код');
+    return false;
+  }
+  
+  return true;
+}
+
+// Симуляция оплаты
+function simulatePayment(amount) {
+  showToast('Обработка платежа...');
+  
+  setTimeout(() => {
+    // Обновление баланса
+    const currentBalance = parseInt(/* backendBalance */  '0');
+    const newBalance = currentBalance + parseInt(amount);
+    // removed localStorage balance save
+    document.getElementById('balance').textContent = newBalance;
+    
+    // Показать успешное сообщение
+    document.getElementById('payment-success').classList.add('show');
+    
+    // Закрыть успешное сообщение через 3 секунды
+    setTimeout(() => {
+      document.getElementById('payment-success').classList.remove('show');
+      hideAddCardModal();
+      hidePaymentPage();
+    }, 3000);
+    
+    triggerVibration();
+  }, 2000);
+}
+
+// Функция вибрации (если поддерживается)
+function triggerVibration() {
+  if (navigator.vibrate) {
+    navigator.vibrate(50);
+  }
+}
+
+// Обработчик кнопки "Назад" в Telegram
+function handleBackButton() {
+  const pages = [
+    'main-page', 'cabinet-page', 'treasure-page', 'storage-page', 
+    'payment-page', 'expenses-page', 'profile-page'
+  ];
+  
+  // Определяем, какая страница сейчас активна
+  let currentPage = null;
+  for (const pageId of pages) {
+    const page = document.getElementById(pageId);
+    if (page && page.style.display !== 'none') {
+      currentPage = pageId;
+      break;
+    }
+  }
+  
+  // Логика возврата в зависимости от текущей страницы
+  switch(currentPage) {
+    case 'cabinet-page':
+    case 'treasure-page':
+    case 'storage-page':
+      showPage(mainPage);
+      break;
+    case 'payment-page':
+      hidePaymentPage();
+      break;
+    case 'expenses-page':
+      hideExpensesPage();
+      break;
+    case 'profile-page':
+      hideProfilePage();
+      break;
+    default:
+      // Если на главной странице, закрываем приложение
+      if (window.Telegram?.WebApp?.close) {
+        Telegram.WebApp.close();
+      }
+  }
+}
+
+// Добавляем обработчик изменения видимости кнопки "Назад"
+if (window.Telegram?.WebApp?.BackButton) {
+  Telegram.WebApp.BackButton.onClick(handleBackButton);
+}
+
+// Инициализация при загрузке
+document.addEventListener('DOMContentLoaded', function() {
+  initUserData();
+  initSwipeHandlers();
+  initPaymentPage();
+  
+  // Инициализация склада при загрузке, если он видим
+  if (document.getElementById('storage-page').style.display !== 'none') {
+    initStoragePage();
+  }
+});
+
+// ===== ПРИНУДИТЕЛЬНОЕ ОБНОВЛЕНИЕ =====
+function forceRefreshCart() {
+    console.log("🔄 Принудительное обновление корзины");
+    loadCartFromBackend();
+}
+
+// ===== ИНИЦИАЛИЗАЦИЯ =====
+function initApp() {
+    console.log('Инициализация приложения');
+    
+    if (window.Telegram && Telegram.WebApp) {
+        Telegram.WebApp.ready();
+        Telegram.WebApp.expand();
+        
+        // Загружаем корзину через секунду
+        setTimeout(loadCartFromBackend, 1000);
+
+         preloadProductsStyles();
+    }
+}
+
+// Запускаем при загрузке
+document.addEventListener('DOMContentLoaded', initApp);
+
+// ===== КОД СТРАНИЦЫ ПОПОЛНЕНИЯ =====
+let paymentCards = [];
+let selectedCardIndex = 0;
+let exchangeRate = 75;
+
+// Инициализация страницы пополнения
+function initPaymentPage() {
+  loadPaymentCards();
+  setupPaymentEventListeners();
+}
+
+// Загрузка сохраненных карт
+function loadPaymentCards() {
+  const storedCards = localStorage.getItem('paymentCards');
+  paymentCards = storedCards ? JSON.parse(storedCards) : [
+    { 
+      id: '1', 
+      number: '•••• •••• •••• 3456', 
+      holder: 'IVAN IVANOV', 
+      expiry: '09/27', 
+      brand: 'VISA',
+      cvc: '123'
+    }
+  ];
+}
+
+// Настройка обработчиков событий
+function setupPaymentEventListeners() {
+  // Обработчик для кнопки пополнения в каюте
+  const topUpButton = document.querySelector('.cabinet-card .card-header button');
+  if (topUpButton) {
+    topUpButton.addEventListener('click', function(e) {
+      e.preventDefault();
+      showPaymentPage();
+    });
+  }
+
+  // Обработчики для модального окна карты
+  document.getElementById('saveCardBtn')?.addEventListener('click', saveCard);
+  document.getElementById('deleteCardBtn')?.addEventListener('click', deleteCard);
+  document.getElementById('cardNumberInput')?.addEventListener('input', formatCardNumber);
+  document.getElementById('cardExpiryInput')?.addEventListener('input', formatExpiry);
+  
+  // Обработчики быстрых сумм
+  document.querySelectorAll('.payment-quick-amounts button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const amount = parseInt(btn.textContent);
+      setAmount(amount);
+    });
+  });
+
+  // Обработчик ввода суммы
+  document.getElementById('amount-input')?.addEventListener('input', updatePaymentAmounts);
+}
+
+// Инициализация карусели карт
+function initPaymentCarousel() {
+  const carousel = document.getElementById('payment-cards');
+  if (!carousel) return;
+  
+  carousel.innerHTML = '';
+  
+  paymentCards.forEach((card, index) => {
+    const cardElement = document.createElement('div');
+    cardElement.className = 'payment-card-container';
+    cardElement.innerHTML = `
+      <div class="payment-card" data-index="${index}">
+        <div class="payment-card-front">
+          <div class="top">
+            <div class="payment-chip">💳</div>
+            <div class="payment-network">${card.brand}</div>
+          </div>
+          <div class="payment-number">${card.number}</div>
+          <div class="payment-holder">${card.holder} ${card.expiry}</div>
+        </div>
+        <div class="payment-card-back">
+          <div class="payment-card-cvc">${card.cvc}</div>
+        </div>
+      </div>
+    `;
+    carousel.appendChild(cardElement);
+    
+    // Анимация появления
+    setTimeout(() => {
+      cardElement.classList.add('visible');
+    }, index * 100);
+  });
+}
+
+// Форматирование номера карты
+function formatCardNumber(e) {
+  const input = e.target;
+  let value = input.value.replace(/\D/g, '');
+  
+  if (value.length > 16) {
+    value = value.slice(0, 16);
+  }
+  
+  // Добавляем пробелы через каждые 4 цифры
+  const formatted = value.replace(/(\d{4})/g, '$1 ').trim();
+  input.value = formatted;
+  
+  // Определяем бренд карты
+  detectCardBrand(value);
+}
+
+// Форматирование срока действия
+function formatExpiry(e) {
+  const input = e.target;
+  let value = input.value.replace(/\D/g, '');
+  
+  if (value.length > 4) {
+    value = value.slice(0, 4);
+  }
+  
+  if (value.length > 2) {
+    input.value = value.slice(0, 2) + '/' + value.slice(2);
+  } else {
+    input.value = value;
+  }
+}
+
+// Определение бренда карты
+function detectCardBrand(cardNumber) {
+  const brandElement = document.getElementById('cardBrand');
+  if (!brandElement) return;
+  
+  const firstDigit = cardNumber.charAt(0);
+  let brand = '';
+  
+  switch (firstDigit) {
+    case '4': brand = 'VISA'; break;
+    case '5': brand = 'MASTERCARD'; break;
+    case '3': brand = 'AMEX'; break;
+    case '2': brand = 'MIR'; break;
+    default: brand = '';
+  }
+  
+  brandElement.textContent = brand;
+  brandElement.classList.toggle('show', brand !== '');
+}
+
+// Сохранение карты
+function saveCard() {
+  const number = document.getElementById('cardNumberInput').value.trim();
+  const holder = document.getElementById('cardHolderInput').value.trim().toUpperCase();
+  const expiry = document.getElementById('cardExpiryInput').value.trim();
+  const cvc = document.getElementById('cardCvcInput').value.trim();
+  const brand = document.getElementById('cardBrand').textContent || 'UNKNOWN';
+
+  // Валидация
+  if (number.replace(/\D/g, '').length < 16) {
+    alert('Введите корректный номер карты (16 цифр)');
+    return;
+  }
+  
+  if (!holder) {
+    alert('Введите имя держателя карты');
+    return;
+  }
+  
+  if (!expiry || !/^\d{2}\/\d{2}$/.test(expiry)) {
+    alert('Введите срок действия в формате MM/YY');
+    return;
+  }
+  
+  if (!cvc || cvc.length < 3) {
+    alert('Введите корректный CVC/CVV код');
+    return;
+  }
+
+  // Форматируем номер для отображения
+  const maskedNumber = '•••• •••• •••• ' + number.slice(-4);
+  
+  // Создаем новую карту
+  const newCard = {
+    id: Date.now().toString(),
+    number: maskedNumber,
+    holder: holder,
+    expiry: expiry,
+    brand: brand,
+    cvc: cvc,
+    fullNumber: number.replace(/\D/g, '')
+  };
+  
+  // Добавляем карту
+  paymentCards.push(newCard);
+  localStorage.setItem('paymentCards', JSON.stringify(paymentCards));
+  
+  // Обновляем интерфейс
+  initPaymentCarousel();
+  hideAddCardModal();
+  triggerVibration();
+  
+  alert('Карта успешно добавлена!');
+}
+
+// Удаление карты
+function deleteCard() {
+  const number = document.getElementById('cardNumberInput').value.replace(/\D/g, '');
+  const cardIndex = paymentCards.findIndex(card => card.fullNumber === number);
+  
+  if (cardIndex >= 0) {
+    paymentCards.splice(cardIndex, 1);
+    localStorage.setItem('paymentCards', JSON.stringify(paymentCards));
+    initPaymentCarousel();
+    hideAddCardModal();
+    triggerVibration();
+    alert('Карта удалена');
+  } else {
+    alert('Карта не найдена');
+  }
+}
+
+// Установка суммы пополнения
+function setAmount(amount) {
+  document.getElementById('amount-input').value = amount;
+  updatePaymentAmounts();
+  triggerVibration();
+}
+
+// Обновление сумм при изменении ввода
+function updatePaymentAmounts() {
+  const amount = parseFloat(document.getElementById('amount-input').value) || 0;
+  const commissionRate = calculateCommission(amount);
+  const commission = amount * commissionRate;
+  const netAmount = amount - commission;
+  
+  document.getElementById('payment-amount').textContent = `${amount} P`;
+  document.getElementById('commission').textContent = `${(commissionRate * 100).toFixed(1)}%`;
+  document.getElementById('net-amount').textContent = `${netAmount.toFixed(2)} P`;
+}
+
+// Расчет комиссии
+function calculateCommission(amount) {
+  if (amount <= 1000) return 0.03;
+  if (amount <= 5000) return 0.025;
+  return 0.02;
+}
+
+// Голосовой ввод
+function startVoiceInput() {
+  if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+    const recognition = new (window.SpeechRecognition || window.webkitSpeechRecognition)();
+    recognition.lang = 'ru-RU';
+    recognition.onresult = function(event) {
+      const transcript = event.results[0][0].transcript;
+      const amount = parseFloat(transcript.replace(',', '.').replace(/[^\d.]/g, ''));
+      if (!isNaN(amount)) {
+        setAmount(amount);
+      }
+    };
+    recognition.start();
+    triggerVibration();
+  } else {
+    alert('Голосовой ввод не поддерживается вашим браузером');
+  }
+}
+
+// Обработка платежа
+function processPayment() {
+  const amount = parseFloat(document.getElementById('amount-input').value);
+  
+  if (!amount || amount <= 0) {
+    alert('Введите корректную сумму');
+    return;
+  }
+  
+  if (paymentCards.length === 0) {
+    alert('Добавьте карту для оплаты');
+    return;
+  }
+  
+  // Показываем индикатор загрузки
+  const payButton = document.querySelector('.payment-pay');
+  payButton.classList.add('loading');
+  
+  // Имитация процесса оплаты
+  setTimeout(() => {
+    payButton.classList.remove('loading');
+    showPaymentSuccess(amount);
+  }, 2000);
+}
+
+// Показ успешного платежа
+function showPaymentSuccess(amount) {
+  alert(`Платеж на ${amount} P успешно выполнен!`);
+  
+  // Обновляем баланс пользователя
+  updateUserBalance(amount);
+  
+  // Возвращаемся в каюту
+  showPage(cabinetPage);
+}
+
+// Обновление баланса пользователя
+function updateUserBalance(amount) {
+  const currentBalance = parseFloat(/* backendBalance */  '0');
+  const newBalance = currentBalance + amount;
+  // removed localStorage balance save
+  document.getElementById('balance').textContent = newBalance.toFixed(2);
+}
+
+// Выбор способа оплаты
+function selectPaymentMethod(method) {
+  hidePaymentModal();
+  alert(`Выбран способ оплаты: ${method}`);
+  // Здесь можно добавить логику для разных способов оплаты
+}
+
+// Функции для модального окна карты
+function showCardModal() {
+  document.getElementById('card-modal').classList.add('show');
+  document.getElementById('cardNumberInput').focus();
+  // Очищаем поля при открытии
+  document.getElementById('cardNumberInput').value = '';
+  document.getElementById('cardHolderInput').value = '';
+  document.getElementById('cardExpiryInput').value = '';
+  document.getElementById('cardCvcInput').value = '';
+  document.getElementById('cardBrand').textContent = '';
+  document.getElementById('cardBrand').classList.remove('show');
+  document.getElementById('deleteCardBtn').style.display = 'none';
+  triggerVibration();
+}
+
+function hideAddCardModal() {
+  document.getElementById('card-modal').classList.remove('show');
+}
+
+function hideSuccessModal() {
+  document.getElementById('success-modal').classList.remove('show');
+}
+
+// Обработчики для модального окна карты
+document.getElementById('saveCardBtn').addEventListener('click', saveCard);
+document.getElementById('deleteCardBtn').addEventListener('click', deleteCard);
+document.getElementById('cardNumberInput').addEventListener('input', formatCardNumber);
+document.getElementById('cardExpiryInput').addEventListener('input', formatExpiry);
+
+// Обновите функцию addNewCard
+function addNewCard() {
+  showCardModal();
+}
+
+// Обновите функцию showPaymentModal (другие способы оплаты)
+function showPaymentModal() {
+  document.getElementById('payment-modal').classList.add('show');
+}
+
+function hidePaymentModal() {
+  document.getElementById('payment-modal').classList.remove('show');
+}
+
+// ===== ПЕРЕМЕННЫЕ ДЛЯ СВАЙПОВ =====
+let startY, currentY, isSwipingUp = false;
+let productsPageVisible = false;
+const productsPage = document.getElementById('products-page');
+const bottomNav = document.querySelector('.bottom-nav');
+
+// ===== ОБРАБОТЧИК СВАЙПА ВВЕРХ НА ГЛАВНОЙ СТРАНИЦЕ =====
+if (document.getElementById('main-page')) {
+    document.getElementById('main-page').addEventListener('touchstart', (e) => {
+        if (window.scrollY <= 0 && !productsPageVisible) {
+            startY = e.touches[0].clientY;
+            isSwipingUp = true;
+        }
+    }, { passive: true });
+
+    document.getElementById('main-page').addEventListener('touchmove', (e) => {
+        if (!isSwipingUp) return;
+        
+        currentY = e.touches[0].clientY;
+        const deltaY = startY - currentY;
+        
+        if (deltaY > 50) {
+            e.preventDefault();
+            showProductsPage();
+            isSwipingUp = false;
+        }
+    }, { passive: false });
+}
+
+// ===== ФУНКЦИИ ДЛЯ СТРАНИЦЫ ТОВАРОВ =====
+function showProductsPage() {
+    console.log("🔼 Opening products page");
+    productsPageVisible = true;
+    
+    if (bottomNav) {
+        bottomNav.style.transition = 'transform 0.4s cubic-bezier(0.28, 0.11, 0.32, 1)';
+        bottomNav.style.transform = 'translateY(100%)';
+    }
+    
+    if (productsPage) {
+        productsPage.style.display = 'block';
+        productsPage.style.opacity = '0';
+        productsPage.style.transform = 'translateY(100%)';
+        productsPage.style.transition = 'transform 0.4s cubic-bezier(0.28, 0.11, 0.32, 1), opacity 0.3s';
+        
+        setTimeout(() => {
+            productsPage.style.opacity = '1';
+            productsPage.style.transform = 'translateY(0)';
+            
+            // Показываем иконку корзины
+            const cartIcon = document.getElementById('cartIcon');
+            if (cartIcon) cartIcon.style.display = 'flex';
+        }, 10);
+    }
+    
+    // Загружаем товары при открытии (ВСЕГДА, а не только при первом)
+    loadProductsData();
+    
+    if (typeof triggerVibration === 'function') {
+        triggerVibration();
+    }
+}
+
+function hideProductsPage() {
+    console.log("🔽 Closing products page");
+    productsPageVisible = false;
+    
+    if (productsPage) {
+        productsPage.style.transform = 'translateY(100%)';
+        productsPage.style.opacity = '0';
+    }
+    
+    // Скрываем иконку корзины
+    const cartIcon = document.getElementById('cartIcon');
+    if (cartIcon) cartIcon.style.display = 'none';
+    
+    // Показываем нижнюю навигацию
+    if (bottomNav) {
+        setTimeout(() => {
+            bottomNav.style.transform = 'translateY(0)';
+        }, 400);
+    }
+    
+    setTimeout(() => {
+        if (productsPage) {
+            productsPage.style.display = 'none';
+        }
+    }, 400);
+    
+    if (typeof triggerVibration === 'function') {
+        triggerVibration();
+    }
+}
+
+// ===== ОБНОВЛЕННАЯ ФУНКЦИЯ ЗАГРУЗКИ ТОВАРОВ =====
+async function loadProductsData(category = 'all', searchQuery = '') {
+    console.log("🔄 Loading products data");
+    
+    const productsFeed = document.getElementById('productsFeed');
+    if (!productsFeed) {
+        console.error("❌ Products feed container not found");
+        return;
+    }
+    
+    // Показываем индикатор загрузки
+    productsFeed.innerHTML = `
+        <div class="loading-spinner">
+            <i class="fas fa-spinner fa-spin"></i>
+            <p>Загрузка товаров...</p>
+        </div>
+    `;
+    
+    try {
+        let productsToShow = [];
+        
+        // Пробуем загрузить с бэкенда
+        try {
+            const response = await fetch(`${BACKEND_URL}/products`);
+            if (response.ok) {
+                const backendProducts = await response.json();
+                productsToShow = backendProducts;
+                console.log("✅ Products loaded from backend:", productsToShow.length);
+            } else {
+                throw new Error("Backend not available");
+            }
+        } catch (error) {
+            // Если бэкенд недоступен, используем локальные данные
+            console.log("⚠️ Using local products data");
+            productsToShow = productsData;
+        }
+        
+        // Фильтрация по категории
+        if (category !== 'all') {
+            productsToShow = productsToShow.filter(product => 
+                product.category === category
+            );
+        }
+        
+        // Поиск
+        if (searchQuery.trim() !== '') {
+            const query = searchQuery.toLowerCase();
+            productsToShow = productsToShow.filter(product =>
+                product.title.toLowerCase().includes(query) ||
+                product.description.toLowerCase().includes(query)
+            );
+        }
+        
+        // Сортировка
+        if (currentSort === 'priceAsc') {
+            productsToShow.sort((a, b) => a.price - b.price);
+        } else if (currentSort === 'priceDesc') {
+            productsToShow.sort((a, b) => b.price - a.price);
+        } else if (currentSort === 'ratingDesc') {
+            productsToShow.sort((a, b) => b.rating - a.rating);
+        }
+        
+        // Отображаем товары
+        renderProducts(productsToShow);
+        
+    } catch (error) {
+        console.error("❌ Error loading products:", error);
+        productsFeed.innerHTML = `
+            <div class="error-state">
+                <i class="fas fa-exclamation-triangle"></i>
+                <h3>Ошибка загрузки товаров</h3>
+                <p>Попробуйте обновить страницу</p>
+            </div>
+        `;
+    }
+}
+
+// ===== ОБНОВЛЕННАЯ ФУНКЦИЯ ОТОБРАЖЕНИЯ ТОВАРОВ =====
+function renderProducts(productsList) {
+    const productsFeed = document.getElementById('productsFeed');
+    if (!productsFeed) return;
+    
+    // Сначала добавляем стили, потом очищаем контент
+    const compactStyles = `
+        #productsFeed {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 12px;
+            padding: 10px;
+        }
+        
+        .product-card {
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 12px;
+            overflow: hidden;
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            transition: transform 0.2s ease;
+            display: flex;
+            flex-direction: column;
+            height: auto;
+            min-height: 100px;
+        }
+        
+        .product-card:active {
+            transform: scale(0.97);
+        }
+        
+        .product-image-container {
+            position: relative;
+            width: 100%;
+            height: 120px;
+            overflow: hidden;
+        }
+        
+        .product-image {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            background: #2c3155;
+        }
+        
+        .in-cart-badge {
+            position: absolute;
+            top: 8px;
+            right: 8px;
+            background: #34c759;
+            color: white;
+            padding: 4px 8px;
+            border-radius: 10px;
+            font-size: 11px;
+            font-weight: 500;
+            z-index: 2;
+        }
+        
+        .product-content {
+            padding: 10px;
+            display: flex;
+            flex-direction: column;
+            flex-grow: 1;
+        }
+        
+        .product-title {
+            font-size: 13px;
+            font-weight: 600;
+            margin-bottom: 6px;
+            line-height: 1.3;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+            height: 34px;
+        }
+        
+        .product-price {
+            font-size: 15px;
+            font-weight: 700;
+            color: #ff9a3d;
+            margin-bottom: 8px;
+        }
+        
+        .add-to-cart-btn {
+            background: linear-gradient(45deg, #ff9a3d, #ff6b6b);
+            color: white;
+            border: none;
+            padding: 8px;
+            border-radius: 10px;
+            font-weight: 600;
+            font-size: 13px;
+            cursor: pointer;
+            margin-top: auto;
+            transition: all 0.2s ease;
+        }
+        
+        .add-to-cart-btn.in-cart {
+            background: #34c759;
+        }
+        
+        @media (min-width: 768px) {
+            #productsFeed {
+                grid-template-columns: repeat(3, 1fr);
+            }
+        }
+        
+        @media (max-width: 380px) {
+            #productsFeed {
+                grid-template-columns: 1fr;
+            }
+        }
+        
+        .empty-state {
+            text-align: center;
+            padding: 40px;
+            color: #666;
+            grid-column: 1 / -1;
+        }
+        
+        .empty-state i {
+            font-size: 40px;
+            margin-bottom: 15px;
+        }
+    `;
+    
+    // Добавляем стили если их еще нет
+    if (!document.getElementById('compact-products-styles')) {
+        const style = document.createElement('style');
+        style.id = 'compact-products-styles';
+        style.textContent = compactStyles;
+        document.head.appendChild(style);
+    }
+    
+    // Применяем grid стиль к контейнеру
+    productsFeed.classList.add('products-grid-container');
+    
+    // Очищаем только после добавления стилей
+    productsFeed.innerHTML = '';
+    
+    if (!productsList || productsList.length === 0) {
+        productsFeed.innerHTML = `
+            <div class="empty-state">
+                <i class="fas fa-search"></i>
+                <h3>Клады не найдены</h3>
+                <p>Попробуйте изменить поиск или категорию</p>
+            </div>
+        `;
+        return;
+    }
+    
+    // Заполняем товарами
+    productsList.forEach((product, index) => {
+        const cartItem = window.cart.find(item => item.productId == product.id);
+        const quantityInCart = cartItem ? cartItem.quantity : 0;
+        const inCart = quantityInCart > 0;
+        
+        const productCard = document.createElement('div');
+        productCard.className = 'product-card';
+        
+        productCard.innerHTML = `
+            <div class="product-image-container">
+                <img src="${product.image}" class="product-image" alt="${product.title}" onerror="this.style.display='none'; this.parentNode.innerHTML='<i class=\"fas fa-image\" style=\"font-size:40px;color:#ff9a3d\"></i>';">
+                ${quantityInCart > 0 ? `<div class="in-cart-badge">${quantityInCart} в корзине</div>` : ''}
+            </div>
+            <div class="product-content">
+                <div class="product-title">${product.title}</div>
+                <div class="product-price">${product.price.toLocaleString()} ₽</div>
+                <button class="add-to-cart-btn ${inCart ? 'in-cart' : ''}" 
+                        onclick="addToCart(${product.id})">
+                    ${inCart ? '✓ В складе' : 'В складе'}
+                </button>
+            </div>
+        `;
+        
+        productCard.addEventListener('click', (e) => {
+            if (!e.target.classList.contains('add-to-cart-btn')) {
+                showProductModal(product);
+            }
+        });
+        
+        productsFeed.appendChild(productCard);
+    });
+}
+
+// ===== ФУНКЦИЯ ДЛЯ ПРЕДВАРИТЕЛЬНОЙ ЗАГРУЗКИ СТИЛЕЙ =====
+function preloadProductsStyles() {
+    const compactStyles = `
+        #productsFeed {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 12px;
+            padding: 10px;
+        }
+        
+        .product-card {
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 12px;
+            overflow: hidden;
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            display: flex;
+            flex-direction: column;
+            height: auto;
+            min-height: 220px;
+        }
+        
+        /* ... остальные стили ... */
+    `;
+    
+    if (!document.getElementById('preload-products-styles')) {
+        const style = document.createElement('style');
+        style.id = 'preload-products-styles';
+        style.textContent = compactStyles;
+        document.head.appendChild(style);
+    }
+}
+
+
+// ===== ОБРАБОТЧИК СВАЙПА ВНИЗ НА СТРАНИЦЕ ТОВАРОВ =====
+if (productsPage) {
+    let productsStartY = 0;
+    let productsCurrentY = 0;
+    let isProductsSwiping = false;
+    
+    productsPage.addEventListener('touchstart', function(e) {
+        // Свайп для закрытия работает только когда вверху страницы
+        if (productsPageVisible && this.scrollTop <= 10) {
+            productsStartY = e.touches[0].clientY;
+            isProductsSwiping = true;
+        }
+    }, { passive: true });
+
+    productsPage.addEventListener('touchmove', function(e) {
+        if (!isProductsSwiping || !productsPageVisible) return;
+        
+        productsCurrentY = e.touches[0].clientY;
+        const deltaY = productsCurrentY - productsStartY;
+        
+        // Свайп вниз для закрытия
+        if (this.scrollTop <= 10 && deltaY > 0) {
+            e.preventDefault();
+            this.style.opacity = String(1 - deltaY / 300);
+        }
+    }, { passive: false });
+
+    productsPage.addEventListener('touchend', function() {
+        if (!isProductsSwiping || !productsPageVisible) return;
+        
+        const deltaY = productsCurrentY - productsStartY;
+        
+        if (this.scrollTop <= 10 && deltaY > 100) {
+            hideProductsPage();
+        } else {
+            this.style.opacity = '1';
+        }
+        
+        isProductsSwiping = false;
+    });
+}
+
+// ===== ОТКЛЮЧАЕМ СВАЙПЫ НА КАРТОЧКАХ ТОВАРОВ =====
+function disableProductCardsSwipe() {
+    const productCards = document.querySelectorAll('.product-card');
+    productCards.forEach(card => {
+        card.addEventListener('touchstart', function(e) {
+            e.stopPropagation();
+        });
+    });
+}
+
+// ===== ВИЗУАЛЬНЫЕ ПОДСКАЗКИ =====
+const swipeHintStyles = `
+    .swipe-hint {
+        position: fixed;
+        bottom: 70px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: rgba(0, 0, 0, 0.8);
+        color: white;
+        padding: 10px 20px;
+        border-radius: 25px;
+        font-size: 14px;
+        z-index: 1000;
+        opacity: 0;
+        transition: opacity 0.5s ease;
+        pointer-events: none;
+        text-align: center;
+    }
+    
+    .swipe-hint.show {
+        opacity: 1;
+    }
+    
+    .swipe-hint-icon {
+        display: block;
+        font-size: 20px;
+        margin-bottom: 5px;
+        text-align: center;
+    }
+`;
+
+// Добавляем стили для подсказок
+if (!document.getElementById('swipe-hint-styles')) {
+    const style = document.createElement('style');
+    style.id = 'swipe-hint-styles';
+    style.textContent = swipeHintStyles;
+    document.head.appendChild(style);
+}
+
+function showSwipeHint(message) {
+    let hint = document.getElementById('swipe-hint');
+    if (!hint) {
+        hint = document.createElement('div');
+        hint.id = 'swipe-hint';
+        hint.className = 'swipe-hint';
+        document.body.appendChild(hint);
+    }
+    
+    hint.innerHTML = `<div class="swipe-hint-icon">⬆️</div>${message}`;
+    hint.classList.add('show');
+    
+    setTimeout(() => {
+        hint.classList.remove('show');
+    }, 3000);
+}
+
+// ===== ИНИЦИАЛИЗАЦИЯ ПРИ ЗАГРУЗКЕ =====
+document.addEventListener('DOMContentLoaded', function() {
+    console.log("📱 Initializing swipe handlers...");
+    
+    // Инициализируем страницу товаров
+    if (productsPage) {
+        productsPage.style.display = 'none';
+    }
+    
+    // Показываем подсказку через 2 секунды
+    setTimeout(() => {
+        showSwipeHint('Свайп вверх для товаров');
+    }, 2000);
+    
+    // Отключаем свайпы на карточках товаров
+    setTimeout(disableProductCardsSwipe, 1000);
+    
+    // Ваш оригинальный код инициализации (должен оставаться)
+    try {
+        const savedCart = localStorage.getItem('userCart');
+        if (savedCart) {
+            const parsedCart = JSON.parse(savedCart);
+            cart.length = 0;
+            cart.push(...parsedCart);
+            updateCartIconCount();
+        }
+    } catch (error) {
+        console.error("❌ Error loading cart:", error);
+        cart.length = 0;
+    }
+    
+    if (window.Telegram && Telegram.WebApp) {
+        initUserData();
+    }
+});
+
+// ===== ГЛОБАЛЬНЫЕ ФУНКЦИИ ДЛЯ ДОСТУПА ИЗ HTML =====
+window.showProductsPage = showProductsPage;
+window.hideProductsPage = hideProductsPage;
+
+// ===== ДАННЫЕ ТОВАРОВ =====
+const productsData = [
+  { 
+    id:1, 
+    title:"Часы Premium Black", 
+    image:"https://images.unsplash.com/photo-1524805444758-089113d48a6d?ixlib=rb-1.2.1&auto=format&fit=crop&w=600&q=80",
+    description:"Роскошные черные часы с автоматическим механизмом.", 
+    price:24990, 
+    category:"watches", 
+    rating:4.8, 
+    reviews:24 
+  },
+  { 
+    id:2, 
+    title:"Наушники Pro Sound", 
+    image:"https://images.unsplash.com/photo-1505740420928-5e560c06d30e?ixlib=rb-1.2.1&auto=format&fit=crop&w=600&q=80",
+    description:"Беспроводные наушники с активным шумоподавлением.", 
+    price:18990, 
+    category:"headphones", 
+    rating:4.5, 
+    reviews:18 
+  },
+  { 
+    id:3, 
+    title:"Кольцо Diamond", 
+    image:"https://images.unsplash.com/photo-1605100804763-247f67b3557e?ixlib=rb-1.2.1&auto=format&fit=crop&w=600&q=80",
+    description:"Элегантное серебряное кольцо с бриллиантом.", 
+    price:42500, 
+    category:"jewelry", 
+    rating:4.9, 
+    reviews:32 
+  },
+  { 
+    id:4, 
+    title:"Умные часы Pro", 
+    image:"https://images.unsplash.com/photo-1558379850-823f103f866a?ixlib=rb-1.2.1&auto=format&fit=crop&w=600&q=80",
+    description:"Умные часы с функцией мониторинга здоровья.", 
+    price:32990, 
+    category:"watches", 
+    rating:4.7, 
+    reviews:15 
+  },
+  { 
+    id:5, 
+    title:"Беспроводные наушники Air", 
+    image:"https://images.unsplash.com/photo-1572569511254-d8f925fe2cbb?ixlib=rb-1.2.1&auto=format&fit=crop&w=600&q=80",
+    description:"Компактные беспроводные наушники.", 
+    price:15990, 
+    category:"headphones", 
+    rating:4.3, 
+    reviews:22 
+  },
+  { 
+    id:6, 
+    title:"Футболка Classic Black", 
+    image:"https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?ixlib=rb-1.2.1&auto=format&fit=crop&w=600&q=80",
+    description:"Классическая черная футболка из 100% хлопка.", 
+    price:2990, 
+    category:"tshirts", 
+    rating:4.2, 
+    reviews:45 
+  },
+  { 
+    id:7, 
+    title:"Kajmak Black", 
+    image:"https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?ixlib=rb-1.2.1&auto=format&fit=crop&w=600&q=80",
+    description:"Классическая черный.", 
+    price:6990, 
+    category:"tshirts", 
+    rating:4.2, 
+    reviews:45 
+  },
+];
+
+let currentProduct = null;
+let activeCategory = 'all';
+let currentSort = 'none';
+let cart = [];
+
+// ===== ОБНОВЛЕНИЕ МОДАЛЬНОГО ОКНА ТОВАРА =====
+function updateProductModal() {
+    if (!currentProduct) return;
+    
+    const modal = document.getElementById('product-modal');
+    if (!modal || modal.style.display === 'none') return;
+    
+    const cartItem = cart.find(item => item.productId == currentProduct.id);
+    const quantityInCart = cartItem ? cartItem.quantity : 0;
+    const inCart = quantityInCart > 0;
+    
+    const button = modal.querySelector('button');
+    if (button) {
+        button.textContent = inCart ? '✓ В склад' : 'Добавить в склад';
+        button.className = inCart ? 'in-cart' : '';
+    }
+}
+
+function closeProductModal() {
+    const modal = document.getElementById('product-modal');
+    if (modal) {
+        modal.style.display = 'none';
+        document.body.style.overflow = 'auto';
+        currentProduct = null;
+    }
+}
+
+function addToCartFromModal() {
+    if (currentProduct) {
+        addToCart(currentProduct.id);
+        closeProductModal();
+    }
+}
+
+// ===== ОБНОВЛЕНИЕ СКЛАДА =====
+function updateStorageCart() {
+    // Обновляем счетчик корзины
+    updateCartIconCount();
+    
+    // Обновляем страницу склада если она открыта
+    const storagePage = document.getElementById('storage-page');
+    if (storagePage && storagePage.style.display !== 'none') {
+        if (typeof renderStorageCart === 'function') {
+            renderStorageCart();
+        }
+        if (typeof updateStorageTotal === 'function') {
+            updateStorageTotal();
+        }
+    }
+    
+    // Обновляем модальное окно товара если открыто
+    if (typeof updateProductModal === 'function') {
+        updateProductModal();
+    }
+    
+    console.log("✅ Склад обновлен");
+}
+
+// ===== ОБНОВЛЕНИЕ ИНТЕРФЕЙСА =====
+function updateAllUI() {
+    console.log('Обновление интерфейса, товаров в корзине:', window.cart.length);
+    updateCartIcon();
+    updateStoragePage();
+}
+
+function updateCartIcon() {
+    const totalItems = window.cart.reduce(function(sum, item) {
+        return sum + (item.quantity || 1);
+    }, 0);
+    
+    console.log('Обновление иконки, всего items:', totalItems);
+    
+    const cartIcon = document.getElementById('cartIcon');
+    if (cartIcon) {
+        var badge = cartIcon.querySelector('.cart-badge');
+        if (!badge) {
+            badge = document.createElement('div');
+            badge.className = 'cart-badge';
+            cartIcon.appendChild(badge);
+        }
+        badge.textContent = totalItems > 0 ? totalItems : '';
+        badge.style.display = totalItems > 0 ? 'flex' : 'none';
+    }
+}
+
+function updateStoragePage() {
+    const storagePage = document.getElementById('storage-page');
+    if (!storagePage || storagePage.style.display === 'none') {
+        return;
+    }
+    
+    const container = document.getElementById('cart-items');
+    if (!container) {
+        console.log('Контейнер корзины не найден');
+        return;
+    }
+    
+    console.log('Обновление страницы склада');
+    
+    container.innerHTML = '';
+    
+    if (window.cart.length === 0) {
+        container.innerHTML = '<div class="empty-cart">Склад пуст</div>';
+        return;
+    }
+    
+    window.cart.forEach(function(item, index) {
+        var itemDiv = document.createElement('div');
+        itemDiv.className = 'cart-item';
+        itemDiv.innerHTML = '<strong>ТОВАР ' + (index + 1) + '</strong><br>' +
+                           'Название: ' + (item.name || 'Неизвестно') + '<br>' +
+                           'Цена: ' + (item.price || 0) + ' ₽<br>' +
+                           'Количество: ' + (item.quantity || 1) + '<br>' +
+                           'ID: ' + (item.productId || item.id || 'нет');
+        container.appendChild(itemDiv);
+    });
+}
+
+
+// ===== ОБНОВЛЕНИЕ СЧЕТЧИКА КОРЗИНЫ =====
+function updateCartIconCount() {
+    try {
+        const totalItems = cart.reduce((total, item) => total + (item.quantity || 1), 0);
+        
+        // Обновляем иконку в навигации
+        const cartIcon = document.getElementById('cartIcon');
+        if (cartIcon) {
+            let badge = cartIcon.querySelector('.cart-badge');
+            if (!badge) {
+                badge = document.createElement('div');
+                badge.className = 'cart-badge';
+                badge.style.cssText = 'position: absolute; top: -5px; right: -5px; background: #ff3b30; color: white; border-radius: 50%; width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: bold;';
+                cartIcon.appendChild(badge);
+            }
+            badge.textContent = totalItems > 0 ? totalItems : '';
+            badge.style.display = totalItems > 0 ? 'flex' : 'none';
+        }
+        
+        // Обновляем счетчик в хранилище
+        const storageBadge = document.getElementById('storageCount');
+        if (storageBadge) {
+            storageBadge.textContent = totalItems > 0 ? totalItems : '';
+            storageBadge.style.display = totalItems > 0 ? 'flex' : 'none';
+        }
+        
+    } catch (error) {
+        console.error('❌ Ошибка обновления счетчика корзины:', error);
+    }
+}
+
+// ===== ОБНОВЛЕНИЕ СУММЫ В КОРЗИНЕ =====
+function updateStorageTotal() {
+    try {
+        const subtotal = cart.reduce((sum, item) => sum + (item.price * (item.quantity || 1)), 0);
+        const totalItems = cart.reduce((sum, item) => sum + (item.quantity || 1), 0);
+        
+        // Обновляем элементы на странице если они существуют
+        const itemsCountEl = document.getElementById('items-count');
+        const subtotalEl = document.getElementById('subtotal-value');
+        const totalEl = document.getElementById('total-value');
+        
+        if (itemsCountEl) itemsCountEl.textContent = totalItems;
+        if (subtotalEl) subtotalEl.textContent = subtotal.toLocaleString() + ' ₽';
+        if (totalEl) totalEl.textContent = subtotal.toLocaleString() + ' ₽';
+        
+        // Активируем кнопку оплаты если есть товары
+        const checkoutBtn = document.getElementById('checkout-btn');
+        if (checkoutBtn) {
+            checkoutBtn.disabled = totalItems === 0;
+        }
+        
+    } catch (error) {
+        console.error('❌ Ошибка обновления суммы корзины:', error);
+    }
+}
+
+// ===== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ =====
+function showToast(message) {
+    console.log('Toast:', message);
+    // Ваша реализация toast
+}
+
+function triggerVibration() {
+    if (navigator.vibrate) {
+        navigator.vibrate(50);
+    }
+}
+
+// ===== АВТОМАТИЧЕСКАЯ ИНИЦИАЛИЗАЦИЯ ПРИ ЗАГРУЗКЕ =====
+document.addEventListener('DOMContentLoaded', function() {
+    console.log("📱 Приложение загружается...");
+    
+    // Автоматически инициализируем приложение
+    initializeApp();
+    
+    // Также обновляем при возвращении на страницу
+    window.addEventListener('focus', function() {
+        if (window.Telegram && Telegram.WebApp && Telegram.WebApp.initDataUnsafe?.user) {
+            const user = Telegram.WebApp.initDataUnsafe.user;
+            loadCartFromBackend(user.id.toString());
+        }
+    });
+});
+
+// ===== ОБНОВЛЕНИЕ КОРЗИНЫ ПРИ ВОЗВРАЩЕНИИ НА СТРАНИЦУ =====
+document.addEventListener('visibilitychange', function() {
+    if (document.visibilityState === 'visible') {
+        if (window.Telegram && Telegram.WebApp && Telegram.WebApp.initDataUnsafe?.user) {
+            const user = Telegram.WebApp.initDataUnsafe.user;
+            loadCartFromBackend(user.id.toString());
+        }
+    }
+});
+
+// ===== ПЕРЕЗАПИСЫВАЕМ функцию showProductsPage =====
+function showProductsPage() {
+    console.log("🔼 Opening products page");
+    productsPageVisible = true;
+    
+    if (bottomNav) {
+        bottomNav.style.transition = 'transform 0.4s cubic-bezier(0.28, 0.11, 0.32, 1)';
+        bottomNav.style.transform = 'translateY(100%)';
+    }
+    
+    if (productsPage) {
+        productsPage.style.display = 'block';
+        productsPage.style.opacity = '0';
+        productsPage.style.transform = 'translateY(100%)';
+        productsPage.style.transition = 'transform 0.4s cubic-bezier(0.28, 0.11, 0.32, 1), opacity 0.3s';
+        
+        setTimeout(() => {
+            productsPage.style.opacity = '1';
+            productsPage.style.transform = 'translateY(0)';
+            
+            // ПРОСТО ПОКАЗЫВАЕМ ТОВАРЫ
+            showProductsSimple();
+            
+            // Показываем иконку корзины
+            const cartIcon = document.getElementById('cartIcon');
+            if (cartIcon) cartIcon.style.display = 'flex';
+        }, 10);
+    }
+    
+    if (typeof triggerVibration === 'function') {
+        triggerVibration();
+    }
+}
+
+// ===== УПРОЩЕННЫЕ ФУНКЦИИ ДЛЯ ТОВАРОВ =====
+function showProductModal(product) {
+    currentProduct = product;
+    
+    const modal = document.createElement('div');
+    modal.style.cssText = `
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        background: rgba(0,0,0,0.8);
+        z-index: 1000;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+    `;
+    
+    modal.innerHTML = `
+        <div style="background: white; padding: 20px; border-radius: 12px; max-width: 90%; max-height: 80%; overflow-y: auto;">
+            <span onclick="closeModal()" style="float: right; font-size: 24px; cursor: pointer;">&times;</span>
+            <img src="${product.image}" style="width: 100%; height: 200px; object-fit: cover; border-radius: 8px; margin-bottom: 15px;">
+            <h2 style="margin: 0 0 10px 0;">${product.title}</h2>
+            <div style="color: #ff3b30; font-weight: bold; font-size: 18px; margin-bottom: 15px;">
+                ${product.price.toLocaleString()} ₽
+            </div>
+            <p style="margin: 0 0 20px 0; color: #666;">${product.description}</p>
+            <button onclick="addToCartFromModal()" 
+                    style="width: 100%; padding: 12px; background: #007aff; color: white; border: none; border-radius: 8px; font-weight: 500;">
+                Добавить в склад
+            </button>
+        </div>
+    `;
+    
+    modal.id = 'simpleProductModal';
+    document.body.appendChild(modal);
+    document.body.style.overflow = 'hidden';
+}
+
+function addToCartFromModal() {
+    if (currentProduct) {
+        addToCart(currentProduct.id);
+        closeModal();
+    }
+}
+
+function closeModal() {
+    const modal = document.getElementById('simpleProductModal');
+    if (modal) {
+        modal.remove();
+    }
+    document.body.style.overflow = 'auto';
+    currentProduct = null;
+}
+
+// ===== ЗАПУСКАЕМ ПРИ ЗАГРУЗКЕ =====
+document.addEventListener('DOMContentLoaded', function() {
+    console.log("📦 Products data ready:", productsData.length, "items");
+    
+    // Автоматически показываем товары если страница открыта
+    setTimeout(() => {
+        if (document.getElementById('products-page')?.style.display === 'block') {
+            console.log("🔄 Auto-showing products");
+            showProductsSimple();
+        }
+    }, 500);
+});
+
+// ===== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ =====
+async function changeCartItemQuantity(productId, change) {
+  try {
+    const user = Telegram.WebApp.initDataUnsafe?.user;
+    if (!user) return;
+
+    const telegramId = user.id.toString();
+    const data = await makeRequest(`${BACKEND_URL}/cart/update`, {
+      method: 'POST',
+      body: JSON.stringify({
+        telegramId: telegramId,
+        productId: productId,
+        quantity: change
+      })
+    });
+
+    if (data.success && Array.isArray(data.cart)) {
+      cart = data.cart;
+      updateCartUI();
+    }
+    
+  } catch (error) {
+    console.error('❌ Failed to change quantity:', error);
+  }
+}
+
+async function clearCart() {
+    try {
+        const user = Telegram.WebApp.initDataUnsafe?.user;
+        if (!user) return;
+        const telegramId = user.id.toString();
+        const response = await fetch(`${BACKEND_URL}/cart/clear`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ telegramId: telegramId })
+        });
+
+        const result = await response.json();
+        
+        if (result.success) {
+            showToast('Склад очищен');
+            await loadCartFromBackend(); // Загружаем обновленную корзину
+        }
+        
+    } catch (error) {
+        console.error("Ошибка очистки корзины:", error);
+        showToast('Ошибка при очистке корзины');
+    }
+}
+
+// ===== ФУНКЦИИ ДЛЯ МОДАЛЬНОГО ОКНА =====
+function showProductModal(product) {
+  currentProduct = product;
+  
+  document.getElementById('modalImage').src = product.image;
+  document.getElementById('modalTitle').textContent = product.title;
+  document.getElementById('modalPrice').textContent = product.price.toLocaleString() + ' ₽';
+  document.getElementById('modalDescription').textContent = product.description;
+  
+  document.getElementById('productModal').style.display = 'block';
+  document.body.style.overflow = 'hidden';
+}
+
+function closeModal() {
+  document.getElementById('productModal').style.display = 'none';
+  document.body.style.overflow = 'auto';
+  currentProduct = null;
+}
+
+function toggleCategories() {
+  document.getElementById('categoriesDropdown').classList.toggle('active');
+}
+
+function selectCategory(category) {
+  activeCategory = category;
+  
+  // Обновляем активный класс
+  document.querySelectorAll('.category-item').forEach(item => {
+    item.classList.remove('active');
+  });
+  document.querySelector(`[data-category="${category}"]`).classList.add('active');
+  
+  document.getElementById('categoriesDropdown').classList.remove('active');
+  loadProductsData(category, document.getElementById('searchInputProducts').value);
+}
+
+function updateSort() {
+  const sortSelect = document.getElementById('sortSelect');
+  currentSort = sortSelect.value;
+  loadProductsData(activeCategory, document.getElementById('searchInputProducts').value);
+}
+
+// ===== ИНИЦИАЛИЗАЦИЯ =====
+document.addEventListener('DOMContentLoaded', function() {
+  // Настройка обработчиков модального окна
+  document.getElementById('modalClose').addEventListener('click', closeModal);
+  document.getElementById('modalAddToCart').addEventListener('click', addToCartFromModal);
+  document.getElementById('productModal').addEventListener('click', function(e) {
+    if (e.target === this) closeModal();
+  });
+  
+  // Обработчики фильтров
+  document.getElementById('searchInputProducts').addEventListener('input', (e) => {
+    loadProductsData(activeCategory, e.target.value);
+  });
+  
+  document.getElementById('sortSelect').addEventListener('change', updateSort);
+  
+  // Клик по иконке корзины
+  document.getElementById('cartIcon').addEventListener('click', function() {
+    alert(`В корзине: ${cart.reduce((total, item) => total + item.quantity, 0)} товаров`);
+  });
+  
+  // Инициализация категорий
+  document.querySelectorAll('.category-item').forEach(item => {
+    item.addEventListener('click', function() {
+      selectCategory(this.dataset.category);
+    });
+  });
+});
+
+// ===== ОБНОВЛЕНИЕ СЧЕТЧИКА КОРЗИНЫ =====
+function updateCartIconCount() {
+    try {
+        const totalItems = cart.reduce((total, item) => total + (item.quantity || 1), 0);
+        
+        // Обновляем иконку в навигации
+        const cartIcon = document.getElementById('cartIcon');
+        if (cartIcon) {
+            let badge = cartIcon.querySelector('.cart-badge');
+            if (!badge) {
+                badge = document.createElement('div');
+                badge.className = 'cart-badge';
+                badge.style.cssText = 'position: absolute; top: -5px; right: -5px; background: #ff3b30; color: white; border-radius: 50%; width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: bold;';
+                cartIcon.appendChild(badge);
+            }
+            badge.textContent = totalItems > 0 ? totalItems : '';
+            badge.style.display = totalItems > 0 ? 'flex' : 'none';
+        }
+        
+        // Обновляем счетчик в хранилище
+        const storageBadge = document.getElementById('storageCount');
+        if (storageBadge) {
+            storageBadge.textContent = totalItems > 0 ? totalItems : '';
+            storageBadge.style.display = totalItems > 0 ? 'flex' : 'none';
+        }
+        
+    } catch (error) {
+        console.error('❌ Ошибка обновления счетчика корзины:', error);
+    }
+}
+
+// ===== ОБНОВЛЕНИЕ СУММЫ В КОРЗИНЕ =====
+function updateStorageTotal() {
+    try {
+        const subtotal = cart.reduce((sum, item) => sum + (item.price * (item.quantity || 1)), 0);
+        const totalItems = cart.reduce((sum, item) => sum + (item.quantity || 1), 0);
+        
+        // Обновляем элементы на странице если они существуют
+        const itemsCountEl = document.getElementById('items-count');
+        const subtotalEl = document.getElementById('subtotal-value');
+        const totalEl = document.getElementById('total-value');
+        
+        if (itemsCountEl) itemsCountEl.textContent = totalItems;
+        if (subtotalEl) subtotalEl.textContent = subtotal.toLocaleString() + ' ₽';
+        if (totalEl) totalEl.textContent = subtotal.toLocaleString() + ' ₽';
+        
+        // Активируем кнопку оплаты если есть товары
+        const checkoutBtn = document.getElementById('checkout-btn');
+        if (checkoutBtn) {
+            checkoutBtn.disabled = totalItems === 0;
+        }
+        
+    } catch (error) {
+        console.error('❌ Ошибка обновления суммы корзины:', error);
+    }
+}
+
+// Глобальные функции
+window.addToCart = addToCart;
+window.showProductModal = showProductModal;
+window.closeModal = closeModal;
+window.addToCartFromModal = addToCartFromModal;
+window.toggleCategories = toggleCategories;
+window.selectCategory = selectCategory;
+window.hideProductsPage = hideProductsPage;
+window.showProductsPage = showProductsPage;
+
+// Разрешаем скролл внутри элементов
+document.addEventListener('touchmove', function(e) {
+  const target = e.target;
+  const isScrollable = target.closest('.scrollable');
+  
+  if (!isScrollable && e.touches.length > 1) {
+    e.preventDefault();
+  }
+}, { passive: false });
+
+// Блокировка жестов масштабирования
+document.addEventListener('gesturestart', function(e) {
+  e.preventDefault();
+});
+
+document.addEventListener('gesturechange', function(e) {
+  e.preventDefault();
+});
+
+// Быстрые тапы (для zoom)
+let lastTouchEnd = 0;
+document.addEventListener('touchend', function(event) {
+  const now = Date.now();
+  if (now - lastTouchEnd <= 300) {
+    const target = event.target;
+    const isScrollable = target.closest('.scrollable');
+    
+    if (!isScrollable) {
+      event.preventDefault();
+    }
+  }
+  lastTouchEnd = now;
+}, false);
+  
+ // Переменные для страницы отзывов
+
+const REVIEWS_STORAGE_KEY = 'follen_shaid_reviews';
+
+// Функция для показа страницы отзывов
+function showReviewsPage() {
+  // Скрываем все страницы
+  const allPages = [mainPage, cabinetPage, treasurePage, storagePage, paymentPage, reviewsPage];
+  allPages.forEach(page => {
+    if (page) page.style.display = 'none';
+  });
+  
+  // Показываем страницу отзывов
+  reviewsPage.style.display = 'block';
+  
+  // Инициализируем страницу отзывов при первом открытии
+  if (!reviewsPageInitialized) {
+    initReviewsPage();
+    reviewsPageInitialized = true;
+  }
+  
+  // Обновляем активную навигацию (ничего не выделяем)
+  updateActiveNav(null);
+  triggerVibration();
+}
+
+// Функция для скрытия страницы отзывов
+function hideReviewsPage() {
+  reviewsPage.style.display = 'none';
+  showPage(cabinetPage); // Возвращаемся в каюту
+  updateActiveNav(document.getElementById('cabinet-nav-item'));
+  triggerVibration();
+}
+
+// ===== ИСПРАВЛЕННЫЙ КОД ОТЗЫВОВ =====
+let reviewsPageInitialized = false;
+
+function initReviewsPage() {
+    console.log("📝 Initializing reviews page");
+    
+    const reviewText = document.getElementById('review-text');
+    const reviewSubmitBtn = document.getElementById('review-submit-btn');
+    const reviewsListContainer = document.getElementById('reviews-list-container');
+    
+    // Получаем пользователя
+    let userId, username;
+    if (window.Telegram && Telegram.WebApp && Telegram.WebApp.initDataUnsafe && Telegram.WebApp.initDataUnsafe.user) {
+        const user = Telegram.WebApp.initDataUnsafe.user;
+        userId = user.id.toString();
+        username = user.username || user.first_name || 'User_' + userId.slice(-4);
+    } else {
+        showToast('Ошибка авторизации');
+        return;
+    }
+    
+    // Загружаем отзывы
+    loadAllReviewsFromBackend();
+    
+    // Обработчик отправки
+    if (reviewSubmitBtn) {
+        reviewSubmitBtn.onclick = function() {
+            submitReviewToBackend(userId, username);
+        };
+    }
+    
+    // ===== ФУНКЦИИ =====
+    
+    // Загрузка отзывов
+    async function loadAllReviewsFromBackend() {
+        try {
+            console.log("🔄 Loading reviews...");
+            
+            const response = await fetch('https://telegram-app-16-horg.onrender.com/reviews');
+            
+            if (response.ok) {
+                const data = await response.json();
+                console.log("✅ Reviews data:", data);
+                
+                // Обрабатываем разные форматы ответа
+                let reviews = [];
+                if (Array.isArray(data)) {
+                    reviews = data; // Прямой массив
+                } else if (data && Array.isArray(data.reviews)) {
+                    reviews = data.reviews; // {reviews: [...]}
+                }
+                
+                displayReviews(reviews);
+            } else {
+                throw new Error(`HTTP error: ${response.status}`);
+            }
+        } catch (error) {
+            console.error("❌ Load error:", error);
+            showToast('Ошибка загрузки отзывов');
+        }
+    }
+    
+    // Отправка отзыва
+    async function submitReviewToBackend(userId, username) {
+        if (!reviewText) return;
+        
+        const text = reviewText.value.trim();
+        if (text.length < 5) {
+            showToast('Минимум 5 символов');
+            return;
+        }
+        
+        // Блокируем кнопку
+        reviewSubmitBtn.disabled = true;
+        reviewSubmitBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Отправка...';
+        
+        try {
+            console.log("📤 Sending review...");
+            
+            const response = await fetch('https://telegram-app-16-horg.onrender.com/reviews', {
+                method: 'POST',
+                headers: { 
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json'
+                },
+                body: JSON.stringify({
+                    userId: userId,
+                    author: username,
+                    text: text,
+                    rating: 5,
+                    telegramId: userId
+                })
+            });
+            
+            console.log("📥 Response status:", response.status);
+            
+            if (response.ok) {
+                const result = await response.json();
+                console.log("✅ Server response:", result);
+                
+                // Очищаем форму
+                reviewText.value = '';
+                
+                // СРАЗУ ОБНОВЛЯЕМ СПИСОК!
+                await loadAllReviewsFromBackend();
+                
+                showToast('✅ Отзыв добавлен!');
+                
+            } else {
+                const errorText = await response.text();
+                throw new Error(`Server error: ${response.status} - ${errorText}`);
+            }
+            
+        } catch (error) {
+            console.error("❌ Send error:", error);
+            showToast('Ошибка отправки');
+        } finally {
+            // Разблокируем кнопку
+            reviewSubmitBtn.disabled = false;
+            reviewSubmitBtn.innerHTML = 'Отправить отзыв';
+        }
+    }
+    
+    // Отображение отзывов
+    function displayReviews(reviews) {
+        if (!reviewsListContainer) return;
+        
+        reviewsListContainer.innerHTML = '';
+        
+        if (!reviews || reviews.length === 0) {
+            reviewsListContainer.innerHTML = `
+                <div class="review-empty-state">
+                    <i class="far fa-comments"></i>
+                    <p>Пока нет отзывов</p>
+                </div>
+            `;
+            return;
+        }
+        
+        reviews.forEach(review => {
+            const reviewElement = document.createElement('div');
+            reviewElement.className = 'review-item';
+            
+            reviewElement.innerHTML = `
+                <div class="review-content">
+                    <div class="review-header">
+                        <span class="review-user-name">${review.author || 'User'}</span>
+                        <span class="review-date">${review.date || 'Сегодня'}</span>
+                    </div>
+                    <p class="review-text">${review.text || ''}</p>
+                </div>
+            `;
+            
+            reviewsListContainer.appendChild(reviewElement);
+        });
+    }
+    
+    console.log("✅ Reviews initialized");
+    reviewsPageInitialized = true;
+}
+
+// Показ страницы отзывов
+function showReviewsPage() {
+    const reviewsPage = document.getElementById('reviews-page');
+    if (!reviewsPage) return;
+    
+    // Скрываем другие страницы
+    document.querySelectorAll('.page').forEach(page => {
+        if (page.id !== 'reviews-page') page.style.display = 'none';
+    });
+    
+    reviewsPage.style.display = 'block';
+    
+    if (!reviewsPageInitialized) {
+        initReviewsPage();
+    } else {
+        loadAllReviewsFromBackend(); // Всегда обновляем!
+    }
+}
+
+// Инициализация
+document.addEventListener('DOMContentLoaded', function() {
+    const reviewsButton = document.querySelector('[onclick*="showReviewsPage"]');
+    if (reviewsButton) {
+        reviewsButton.onclick = showReviewsPage;
+    }
+});
+
+
+// Функция для получения корзины по умолчанию
+function getDefaultCart() {
+    return [
+        { id: 1, name: "iPhone 13 Pro", price: 89990, originalPrice: 99990, image: "mobile-alt", quantity: 1, category: "Электроника", inStock: 5, isNew: true },
+        { id: 2, name: "AirPods Pro", price: 19990, image: "headphones", quantity: 2, category: "Аксессуары", inStock: 10 },
+        { id: 3, name: "Apple Watch S7", price: 39990, image: "clock", quantity: 1, category: "Электроника", inStock: 3 }
+    ];
+}
+
+// Инициализация страницы склада
+function initStoragePage() {
+    console.log("Инициализация страницы склада");
+    
+    // Автоматически загружаем корзину
+    try {
+        const savedCart = localStorage.getItem('userCart');
+        if (savedCart) {
+            storageCart = JSON.parse(savedCart);
+            console.log("Загружено товаров:", storageCart.length);
+        } else {
+            storageCart = [];
+            console.log("Склад пуст");
+        }
+    } catch (e) {
+        console.error("Ошибка загрузки корзины:", e);
+        storageCart = [];
+    }
+    
+    renderStorageCart();
+    updateStorageTotal();
+    updateStorageBadge();
+}
+
+    // Настройка обработчиков событий
+    setupStorageEventListeners();
+    
+    // Рендер содержимого
+    renderCartItems();
+    renderSuggestions();
+    renderOrderHistory();
+    updateTotal();
+
+
+// Настройка обработчиков событий для склада
+function setupStorageEventListeners() {
+    console.log("Настройка обработчиков склада");
+    
+    // Переключение вкладок
+    const tabs = document.querySelectorAll('.storage-tab');
+    tabs.forEach(tab => {
+        tab.addEventListener('click', function() {
+            // Убираем активный класс у всех вкладок
+            tabs.forEach(t => t.classList.remove('active'));
+            // Добавляем активный класс текущей вкладке
+            this.classList.add('active');
+            
+            const tabType = this.getAttribute('data-tab');
+            const cartContent = document.querySelector('.cart-content');
+            const orderedContent = document.querySelector('.ordered-content');
+            
+            if (tabType === 'cart' && cartContent && orderedContent) {
+                cartContent.classList.remove('hidden');
+                orderedContent.classList.add('hidden');
+            } else if (cartContent && orderedContent) {
+                cartContent.classList.add('hidden');
+                orderedContent.classList.remove('hidden');
+                renderOrderHistory();
+            }
+        });
+    });
+
+    // Кнопка оформления заказа
+    const checkoutBtn = document.querySelector('.checkout-btn');
+    if (checkoutBtn) {
+        checkoutBtn.addEventListener('click', function() {
+            const checkoutPage = document.querySelector('.checkout-page');
+            if (checkoutPage) checkoutPage.classList.add('visible');
+        });
+    }
+
+    // Кнопка назад в оформлении
+    const backBtn = document.querySelector('.back-checkout-btn');
+    if (backBtn) {
+        backBtn.addEventListener('click', function() {
+            const checkoutPage = document.querySelector('.checkout-page');
+            if (checkoutPage) checkoutPage.classList.remove('visible');
+        });
+    }
+
+    // Промокод
+    const applyPromoBtn = document.querySelector('.apply-promo-btn');
+    if (applyPromoBtn) {
+        applyPromoBtn.addEventListener('click', applyPromoCode);
+    }
+
+    const promoInput = document.querySelector('.promo-input');
+    if (promoInput) {
+        promoInput.addEventListener('keypress', function(e) {
+            if (e.key === 'Enter') {
+                applyPromoCode();
+            }
+        });
+    }
+
+    // Поиск
+    const searchInput = document.querySelector('.search-input');
+    if (searchInput) {
+        searchInput.addEventListener('input', renderCartItems);
+    }
+
+    // Фильтры
+    const filterButtons = document.querySelectorAll('.filter-btn');
+    filterButtons.forEach(btn => {
+        btn.addEventListener('click', function() {
+            filterButtons.forEach(b => b.classList.remove('active'));
+            this.classList.add('active');
+            showToast('Фильтр применен: ' + this.textContent);
+        });
+    });
+
+    // Варианты доставки
+    const shippingOptions = document.querySelectorAll('.shipping-option');
+    shippingOptions.forEach(option => {
+        option.addEventListener('click', function() {
+            shippingOptions.forEach(o => {
+                const select = o.querySelector('.option-select');
+                if (select) select.classList.remove('selected');
+            });
+            
+            const select = this.querySelector('.option-select');
+            if (select) select.classList.add('selected');
+            
+            const priceElement = this.querySelector('.option-price');
+            if (priceElement) {
+                const priceText = priceElement.textContent;
+                if (priceText === '490 ₽') {
+                    storageDeliveryCost = 490;
+                } else {
+                    storageDeliveryCost = 0;
+                }
+                
+                updateTotal();
+            }
+        });
+    });
+}
+
+// Рендер товаров в корзине
+function renderCartItems() {
+    console.log("renderCartItems called");
+    const cartItemsContainer = document.querySelector('.cart-items');
+    if (!cartItemsContainer) {
+        console.error("Контейнер корзины не найден");
+        return;
+    }
+    
+    cartItemsContainer.innerHTML = '';
+    
+    if (storageCart.length === 0) {
+        cartItemsContainer.innerHTML = `
+            <div class="empty-cart">
+                <i class="fas fa-shopping-cart" style="font-size: 50px; margin-bottom: 20px;"></i>
+                <h3>Ваша склад пуст</h3>
+                <p>Добавьте клады из каталога</p>
+            </div>
+        `;
+        const checkoutBtn = document.querySelector('.checkout-btn');
+        if (checkoutBtn) checkoutBtn.disabled = true;
+        return;
+    }
+    
+    const checkoutBtn = document.querySelector('.checkout-btn');
+    if (checkoutBtn) checkoutBtn.disabled = false;
+    
+    // Применение поискового фильтра
+    const searchInput = document.querySelector('.search-input');
+    const searchText = searchInput ? searchInput.value.toLowerCase() : '';
+    const filteredCart = searchText ? 
+        storageCart.filter(item => item.name.toLowerCase().includes(searchText)) : 
+        storageCart;
+    
+    if (filteredCart.length === 0) {
+        cartItemsContainer.innerHTML = `
+            <div class="empty-cart">
+                <i class="fas fa-search" style="font-size: 50px; margin-bottom: 20px;"></i>
+                <h3>Ничего не найдено</h3>
+                <p>Попробуйте изменить поисковый запрос</p>
+            </div>
+        `;
+        return;
+    }
+    
+    filteredCart.forEach((product, index) => {
+        const cartItem = document.createElement('div');
+        cartItem.className = 'cart-item';
+        cartItem.dataset.id = product.id;
+        
+        const itemTotal = product.price * product.quantity;
+        const onSale = product.originalPrice && product.originalPrice > product.price;
+        const stockStatus = product.inStock > 5 ? 'in-stock' : (product.inStock > 0 ? 'low-stock' : 'out-of-stock');
+        const stockText = product.inStock > 5 ? 'В наличии' : (product.inStock > 0 ? `Осталось мало: ${product.inStock} шт.` : 'Нет в наличии');
+        
+        cartItem.innerHTML = `
+            <div class="item-image">
+                <i class="fas fa-${product.image}" style="font-size: 40px; color: #888;"></i>
+                ${product.isNew ? '<div class="item-badge">NEW</div>' : ''}
+            </div>
+            <div class="item-details">
+                <div class="item-category">${product.category}</div>
+                <h3 class="item-name">${product.name}</h3>
+                <div class="item-price">
+                    ${onSale ? `<span class="original-price">${product.originalPrice.toLocaleString('ru-RU')} ₽</span>` : ''}
+                    ${product.price.toLocaleString('ru-RU')} ₽
+                    ${onSale ? '<span class="sale-badge">Скидка</span>' : ''}
+                </div>
+                <div class="item-total">${itemTotal.toLocaleString('ru-RU')} ₽</div>
+                <div class="stock-info ${stockStatus}">${stockText}</div>
+                <div class="item-quantity">
+                    <div class="quantity-btn minus" data-id="${product.id}">
+                        <i class="fas fa-minus"></i>
+                    </div>
+                    <span class="quantity-value">${product.quantity}</span>
+                    <div class="quantity-btn plus" data-id="${product.id}">
+                        <i class="fas fa-plus"></i>
+                    </div>
+                </div>
+            </div>
+            <button class="favorite-btn" data-id="${product.id}">
+                <i class="fas fa-heart"></i>
+            </button>
+            <span class="swipe-hint"><i class="fas fa-chevron-left"></i> Свайп для действий</span>
+            <div class="swipe-actions">
+                <div class="swipe-left-action">
+                    <span class="swipe-action-text">Удалить</span>
+                </div>
+                <div class="swipe-right-action">
+                    <span class="swipe-action-text">Купить</span>
+                </div>
+            </div>
+        `;
+        
+        cartItemsContainer.appendChild(cartItem);
+        
+        // Настройка свайпа
+        setupSwipe(cartItem, product.id);
+        
+        // Анимация задержки
+        cartItem.style.animationDelay = `${index * 0.1}s`;
+        cartItem.classList.add('slide-in');
+        
+        // Установка статуса избранного
+        const favoriteBtn = cartItem.querySelector('.favorite-btn');
+        let favorites = [];
+        try {
+            favorites = JSON.parse(localStorage.getItem('favorites')) || [];
+        } catch (e) {
+            console.error("Ошибка загрузки избранного:", e);
+            favorites = [];
+        }
+        
+        if (favorites.includes(product.id)) {
+            favoriteBtn.classList.add('active');
+        }
+        
+        // Обработчики для кнопок количества
+        const minusBtn = cartItem.querySelector('.minus');
+        const plusBtn = cartItem.querySelector('.plus');
+        
+        if (minusBtn) {
+            minusBtn.addEventListener('click', function(e) {
+                e.stopPropagation();
+                const productId = parseInt(this.dataset.id);
+                const product = storageCart.find(item => item.id === productId);
+                if (product && product.quantity > 1) {
+                    product.quantity--;
+                    renderCartItems();
+                    triggerVibration();
+                }
+            });
+        }
+        
+        if (plusBtn) {
+            plusBtn.addEventListener('click', function(e) {
+                e.stopPropagation();
+                const productId = parseInt(this.dataset.id);
+                const product = storageCart.find(item => item.id === productId);
+                if (product) {
+                    product.quantity++;
+                    renderCartItems();
+                    triggerVibration();
+                }
+            });
+        }
+        
+        // Обработчик для кнопки избранного
+        if (favoriteBtn) {
+            favoriteBtn.addEventListener('click', function(e) {
+                e.stopPropagation();
+                this.classList.toggle('active');
+                
+                let favorites = [];
+                try {
+                    favorites = JSON.parse(localStorage.getItem('favorites')) || [];
+                } catch (e) {
+                    console.error("Ошибка загрузки избранного:", e);
+                    favorites = [];
+                }
+                
+                const productId = parseInt(this.dataset.id);
+                
+                if (favorites.includes(productId)) {
+                    favorites = favorites.filter(id => id !== productId);
+                    showToast('Удалено из избранного');
+                } else {
+                    favorites.push(productId);
+                    showToast('Добавлено в избранное');
+                }
+                
+                try {
+                    localStorage.setItem('favorites', JSON.stringify(favorites));
+                } catch (e) {
+                    console.error("Ошибка сохранения избранного:", e);
+                }
+                triggerVibration();
+            });
+        }
+    });
+    
+    updateTotal();
+}
+
+// Рендер истории заказов
+function renderOrderHistory() {
+    console.log("renderOrderHistory called");
+    const orderHistoryContainer = document.querySelector('.order-history');
+    if (!orderHistoryContainer) return;
+    
+    orderHistoryContainer.innerHTML = '';
+    
+    if (storageOrders.length === 0) {
+        orderHistoryContainer.innerHTML = `
+            <div class="empty-orders">
+                <i class="fas fa-box-open" style="font-size: 50px; margin-bottom: 20px;"></i>
+                <h3>Нет истории заказов</h3>
+                <p>Ваши добыча появятся здесь</p>
+            </div>
+        `;
+        return;
+    }
+    
+    storageOrders.forEach(order => {
+        const orderElement = document.createElement('div');
+        orderElement.className = 'history-item';
+        
+        orderElement.innerHTML = `
+            <div class="history-image">
+                <i class="fas fa-box" style="font-size: 24px; color: #888;"></i>
+            </div>
+            <div class="history-details">
+                <div class="order-date">Заказ от ${order.date}</div>
+                <h3>${order.items.join(', ')}</h3>
+                <div class="order-total">${order.total.toLocaleString('ru-RU')} ₽</div>
+                <div class="order-status ${order.status === 'delivered' ? 'status-delivered' : 'status-processing'}">
+                    ${order.status === 'delivered' ? 'Доставлен' : 'Обрабатывается'}
+                </div>
+            </div>
+        `;
+        
+        orderHistoryContainer.appendChild(orderElement);
+    });
+}
+
+// Рендер предложений
+function renderSuggestions() {
+    console.log("renderSuggestions called");
+    const suggestionsContainer = document.querySelector('.suggestions-container');
+    if (!suggestionsContainer) return;
+    
+    suggestionsContainer.innerHTML = '';
+    
+    const suggestions = [
+        { id: 6, name: "Кабель Lightning", price: 1990, image: "bolt", category: "Аксессуары", inStock: 15 },
+        { id: 7, name: "Адаптер питания", price: 2990, image: "plug", category: "Аксессуары", inStock: 8 },
+        { id: 8, name: "Подставка для MacBook", price: 5990, image: "laptop", category: "Аксессуары", inStock: 3 },
+        { id: 9, name: "Стекло для защиты", price: 1490, image: "mobile", category: "Аксессуары", inStock: 20 },
+        { id: 10, name: "Беспроводная зарядка", price: 3990, image: "battery-full", category: "Электроника", inStock: 6 }
+    ];
+    
+    suggestions.forEach(suggestion => {
+        const suggestionElement = document.createElement('div');
+        suggestionElement.className = 'suggestion-item';
+        
+        suggestionElement.innerHTML = `
+            <div class="suggestion-image">
+                <i class="fas fa-${suggestion.image}" style="font-size: 24px; color: #888;"></i>
+            </div>
+            <div class="suggestion-name">${suggestion.name}</div>
+            <div class="suggestion-price">${suggestion.price.toLocaleString('ru-RU')} ₽</div>
+            <button class="add-suggestion" data-id="${suggestion.id}">Добавить</button>
+        `;
+        
+        suggestionsContainer.appendChild(suggestionElement);
+        
+        // Обработчик для кнопки добавления
+        const addBtn = suggestionElement.querySelector('.add-suggestion');
+        if (addBtn) {
+            addBtn.addEventListener('click', function() {
+                const productId = parseInt(this.dataset.id);
+                const product = suggestions.find(p => p.id === productId);
+                
+                if (product) {
+                    // Проверка, есть ли товар уже в корзине
+                    const existingItem = storageCart.find(item => item.id === productId);
+                    if (!existingItem) {
+                        storageCart.push({...product, quantity: 1});
+                        showToast('Товар добавлен в корзину');
+                        renderCartItems();
+                    } else {
+                        showToast('Товар уже в корзине');
+                    }
+                }
+            });
+        }
+    });
+}
+
+// Обновление общей суммы
+function updateTotal() {
+    console.log("updateTotal called");
+    const subtotal = storageCart.reduce((sum, product) => sum + (product.price * product.quantity), 0);
+    const discountAmount = storagePromoApplied ? Math.round(subtotal * storageDiscount) : 0;
+    const total = subtotal - discountAmount + storageDeliveryCost;
+    
+    // Обновляем элементы на странице
+    const subtotalEl = document.querySelector('.subtotal-value');
+    const discountEl = document.querySelector('.discount-value');
+    const deliveryEl = document.querySelector('.delivery-value');
+    const totalEl = document.querySelector('.total-value');
+    const itemsCountEl = document.querySelector('.items-count');
+    
+    if (subtotalEl) subtotalEl.textContent = `${subtotal.toLocaleString('ru-RU')} ₽`;
+    if (discountEl) discountEl.textContent = `-${discountAmount.toLocaleString('ru-RU')} ₽`;
+    if (deliveryEl) deliveryEl.textContent = storageDeliveryCost === 0 ? 'Бесплатно' : `${storageDeliveryCost.toLocaleString('ru-RU')} ₽`;
+    if (totalEl) totalEl.textContent = `${total.toLocaleString('ru-RU')} ₽`;
+    if (itemsCountEl) itemsCountEl.textContent = storageCart.reduce((sum, product) => sum + product.quantity, 0);
+    
+    // Сохранение в localStorage
+    try {
+        localStorage.setItem('storageCart', JSON.stringify(storageCart));
+    } catch (e) {
+        console.error("Ошибка сохранения корзины:", e);
+    }
+}
+
+// Применение промокода
+function applyPromoCode() {
+    console.log("applyPromoCode called");
+    const promoInput = document.querySelector('.promo-input');
+    if (!promoInput) return;
+    
+    const promoCode = promoInput.value.trim();
+    
+    if (promoCode === 'SUMMER20') {
+        storageDiscount = 0.2;
+        storagePromoApplied = true;
+        showToast('Промокод применен! Скидка 20%');
+        updateTotal();
+    } else if (promoCode === 'WELCOME10') {
+        storageDiscount = 0.1;
+        storagePromoApplied = true;
+        showToast('Промокод применен! Скидка 10%');
+        updateTotal();
+    } else if (promoCode) {
+        showToast('Неверный промокод');
+    }
+}
+
+// Настройка свайпа для элементов корзины
+function setupSwipe(element, productId) {
+    let startX, moveX, currentX = 0;
+    let isSwiping = false;
+    
+    element.addEventListener('touchstart', function(e) {
+        startX = e.touches[0].clientX;
+        isSwiping = true;
+    });
+    
+    element.addEventListener('touchmove', function(e) {
+        if (!isSwiping) return;
+        
+        moveX = e.touches[0].clientX;
+        const diffX = moveX - startX;
+        
+        // Ограничение расстояния свайпа
+        if (Math.abs(diffX) > 100) return;
+        
+        currentX = diffX;
+        this.style.transform = `translateX(${currentX}px)`;
+        
+        // Показ фона действий свайпа
+        const leftAction = this.querySelector('.swipe-left-action');
+        const rightAction = this.querySelector('.swipe-right-action');
+        
+        if (currentX < -30) {
+            if (leftAction) leftAction.style.opacity = '1';
+            if (rightAction) rightAction.style.opacity = '0';
+        } else if (currentX > 30) {
+            if (leftAction) leftAction.style.opacity = '0';
+            if (rightAction) rightAction.style.opacity = '1';
+        } else {
+            if (leftAction) leftAction.style.opacity = '0';
+            if (rightAction) rightAction.style.opacity = '0';
+        }
+    });
+    
+    element.addEventListener('touchend', function() {
+        isSwiping = false;
+        
+        if (currentX < -60) {
+            // Свайп влево - удалить элемент
+            this.classList.add('slide-out');
+            setTimeout(() => {
+                storageCart = storageCart.filter(item => item.id !== productId);
+                renderCartItems();
+                showToast('Товар удален из корзины');
+            }, 300);
+        } else if (currentX > 60) {
+            // Свайп вправо - купить сейчас
+            const product = storageCart.find(item => item.id === productId);
+            if (product) {
+                showToast(`Покупка: ${product.name}`);
+                // Здесь можно добавить логику быстрой покупки
+            }
+        }
+        
+        // Возврат элемента в исходное положение
+        this.style.transform = 'translateX(0)';
+        currentX = 0;
+        
+        // Скрыть фоны действий
+        const leftAction = this.querySelector('.swipe-left-action');
+        const rightAction = this.querySelector('.swipe-right-action');
+        if (leftAction) leftAction.style.opacity = '0';
+        if (rightAction) rightAction.style.opacity = '0';
+    });
+}
+
+// Показать уведомление
+function showToast(message) {
+    // Создаем или находим элемент тоста
+    let toast = document.querySelector('.toast');
+    if (!toast) {
+        toast = document.createElement('div');
+        toast.className = 'toast';
+        document.body.appendChild(toast);
+    }
+    
+    toast.textContent = message;
+    toast.classList.add('show');
+    
+    setTimeout(() => {
+        toast.classList.remove('show');
+    }, 3000);
+}
+
+// Функция вибрации
+function triggerVibration() {
+    if (navigator.vibrate) {
+        navigator.vibrate(50);
+    }
+}
+
+// Обновляем вызов инициализации
+document.addEventListener('DOMContentLoaded', function() {
+    console.log("DOM загружен, инициализация...");
+    
+    // Инициализация склада только если есть соответствующие элементы
+    const hasStorageElements = document.querySelector('.cart-items') || 
+                              document.querySelector('.storage-tab') || 
+                              document.querySelector('.checkout-page');
+    
+    if (hasStorageElements) {
+        console.log("Обнаружена страница склада, инициализируем...");
+        initStoragePage();
+    }
+    
+    // Остальная инициализация (если нужна)
+    try {
+        if (typeof initUserData === 'function') initUserData();
+        if (typeof initSwipeHandlers === 'function') initSwipeHandlers();
+        if (typeof initPaymentPage === 'function') initPaymentPage();
+    } catch (e) {
+        console.log("Некоторые функции инициализации не найдены, это нормально");
+    }
+});
+
+// ===== ФУНКЦИИ УВЕДОМЛЕНИЙ И ВИБРАЦИИ =====
+function showToast(message) {
+  // Проверяем, есть ли уже тост на странице
+  let toast = document.getElementById('global-toast');
+  
+  // Если тоста нет - создаем его
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'global-toast';
+    toast.style.position = 'fixed';
+    toast.style.bottom = '30px';
+    toast.style.left = '50%';
+    toast.style.transform = 'translateX(-50%) translateY(100px)';
+    toast.style.backgroundColor = 'rgba(0, 0, 0, 0.8)';
+    toast.style.color = 'white';
+    toast.style.padding = '12px 24px';
+    toast.style.borderRadius = '10px';
+    toast.style.zIndex = '10000';
+    toast.style.opacity = '0';
+    toast.style.transition = 'all 0.4s cubic-bezier(0.25, 0.1, 0.25, 1)';
+    toast.style.fontSize = '14px';
+    toast.style.textAlign = 'center';
+    toast.style.maxWidth = '80%';
+    document.body.appendChild(toast);
+  }
+  
+  // Устанавливаем текст и показываем тост
+  toast.textContent = message;
+  toast.style.opacity = '1';
+  toast.style.transform = 'translateX(-50%) translateY(0)';
+  
+  // Скрываем тост через 2 секунды
+  setTimeout(function() {
+    toast.style.opacity = '0';
+    toast.style.transform = 'translateX(-50%) translateY(100px)';
+  }, 2000);
+}
+
+function triggerVibration() {
+  // Проверяем поддержку вибрации
+  if (navigator.vibrate) {
+    try {
+      // Короткая вибрация - 50ms
+      navigator.vibrate(50);
+    } catch (e) {
+      console.log('Вибрация не сработала:', e);
+    }
+  }
+}
+
+
+// ===== ОБНОВЛЕНИЕ СЧЕТЧИКА КОРЗИНЫ =====
+function updateCartIconCount() {
+    try {
+        const totalItems = cart.reduce((total, item) => total + (item.quantity || 1), 0);
+        
+        // Обновляем иконку в навигации
+        const cartIcon = document.getElementById('cartIcon');
+        if (cartIcon) {
+            let badge = cartIcon.querySelector('.cart-badge');
+            if (!badge) {
+                badge = document.createElement('div');
+                badge.className = 'cart-badge';
+                badge.style.cssText = 'position: absolute; top: -5px; right: -5px; background: #ff3b30; color: white; border-radius: 50%; width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: bold;';
+                cartIcon.appendChild(badge);
+            }
+            badge.textContent = totalItems > 0 ? totalItems : '';
+            badge.style.display = totalItems > 0 ? 'flex' : 'none';
+        }
+        
+        // Обновляем счетчик в хранилище
+        const storageBadge = document.getElementById('storageCount');
+        if (storageBadge) {
+            storageBadge.textContent = totalItems > 0 ? totalItems : '';
+            storageBadge.style.display = totalItems > 0 ? 'flex' : 'none';
+        }
+        
+    } catch (error) {
+        console.error('❌ Ошибка обновления счетчика корзины:', error);
+    }
+}
+
+// ===== ОБНОВЛЕНИЕ СУММЫ В КОРЗИНЕ =====
+function updateStorageTotal() {
+    try {
+        const subtotal = cart.reduce((sum, item) => sum + (item.price * (item.quantity || 1)), 0);
+        const totalItems = cart.reduce((sum, item) => sum + (item.quantity || 1), 0);
+        
+        // Обновляем элементы на странице если они существуют
+        const itemsCountEl = document.getElementById('items-count');
+        const subtotalEl = document.getElementById('subtotal-value');
+        const totalEl = document.getElementById('total-value');
+        
+        if (itemsCountEl) itemsCountEl.textContent = totalItems;
+        if (subtotalEl) subtotalEl.textContent = subtotal.toLocaleString() + ' ₽';
+        if (totalEl) totalEl.textContent = subtotal.toLocaleString() + ' ₽';
+        
+        // Активируем кнопку оплаты если есть товары
+        const checkoutBtn = document.getElementById('checkout-btn');
+        if (checkoutBtn) {
+            checkoutBtn.disabled = totalItems === 0;
+        }
+        
+    } catch (error) {
+        console.error('❌ Ошибка обновления суммы корзины:', error);
+    }
+}
+
+// ===== ДОБАВЛЯЕМ CSS ДЛЯ СЧЕТЧИКА КОРЗИНЫ =====
+const cartBadgeStyles = '.cart-count-badge { position: absolute; top: -5px; right: -5px; background: #ff3b30; color: white; border-radius: 50%; width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: bold; z-index: 10; }';
+
+const styleSheet = document.createElement('style');
+styleSheet.textContent = cartBadgeStyles;
+document.head.appendChild(styleSheet);
+
+// ===== ОБНОВЛЯЕМ ИНИЦИАЛИЗАЦИЮ =====
+document.addEventListener('DOMContentLoaded', function() {
+
+ if (document.getElementById('storage-page')) {
+    initStoragePage();
+  }
+
+    updateCartIconCount();
+    
+    const originalShowProductsPage = window.showProductsPage;
+    window.showProductsPage = function() {
+        originalShowProductsPage();
+        updateCartIconCount();
+    };
+});
+
+// ===== ДОБАВЛЯЕМ СТИЛИ ДЛЯ БЕЙДЖА "В КОРЗИНЕ" =====
+const inCartStyles = '.in-cart-badge { position: absolute; top: 10px; right: 10px; background: #34c759; color: white; padding: 4px 8px; border-radius: 12px; font-size: 12px; font-weight: 500; z-index: 2; } .add-to-cart-btn.in-cart { background: #34c759 !important; }';
+
+const inCartStyleSheet = document.createElement('style');
+inCartStyleSheet.textContent = inCartStyles;
+document.head.appendChild(inCartStyleSheet);
+
+// Простые стили без ошибок
+var swipeStyle = document.createElement('style');
+swipeStyle.textContent = '.cart-item { transition: transform 0.3s ease; position: relative; }';
+document.head.appendChild(swipeStyle);
+
+// ===== УНИВЕРСАЛЬНАЯ ФУНКЦИЯ ВИБРАЦИИ =====
+function triggerVibration(duration = 50) {
+    try {
+        // Для Android и большинства браузеров
+        if (navigator.vibrate) {
+            navigator.vibrate(duration);
+        }
+        
+        // Для iOS через Telegram WebApp
+        if (window.Telegram?.WebApp?.HapticFeedback) {
+            if (duration <= 30) {
+                Telegram.WebApp.HapticFeedback.impactOccurred('light');
+            } else if (duration <= 70) {
+                Telegram.WebApp.HapticFeedback.impactOccurred('medium');
+            } else {
+                Telegram.WebApp.HapticFeedback.impactOccurred('heavy');
+            }
+        }
+    } catch (e) {
+        console.log('Вибрация не сработала:', e);
+    }
+}
+
+// ===== ВИБРАЦИЯ ДЛЯ ВСЕХ КНОПОК =====
+document.addEventListener('DOMContentLoaded', function() {
+    setTimeout(function() {
+        // Добавляем вибрацию для всех кнопок
+        const allButtons = document.querySelectorAll('button, a[href], .game-button, .nav-item, .tab-item, .treasure-btn, .career-button, .quantity-btn, .add-to-cart-btn, .payment-btn, .review-submit-btn, .segment-btn, .filter-btn, .category-item');
+        
+        allButtons.forEach(button => {
+            // Пропускаем кнопки, которые уже имеют обработчики
+            if (button.classList.contains('no-vibration')) return;
+            
+            const originalClick = button.onclick;
+            const originalHref = button.getAttribute('href');
+            
+            button.addEventListener('click', function(e) {
+                // Легкая вибрация для всех кнопок
+                triggerVibration(40);
+                
+                // Для ссылок с обработчиком предотвращаем стандартное поведение
+                if (originalHref && originalHref !== '#' && !originalClick) {
+                    e.preventDefault();
+                    setTimeout(() => {
+                        window.location.href = originalHref;
+                    }, 100);
+                }
+            });
+            
+            // Сохраняем оригинальный обработчик
+            if (originalClick) {
+                button.onclick = function(e) {
+                    triggerVibration(40);
+                    return originalClick.call(this, e);
+                };
+            }
+        });
+        
+        console.log("Вибрация добавлена для " + allButtons.length + " кнопок");
+    }, 2000);
+});
+
+// ===== ВИБРАЦИЯ ДЛЯ СВАЙПОВ =====
+(function() {
+    let startX = 0, startY = 0;
+    let swipeDetected = false;
+
+    document.addEventListener("touchstart", (e) => {
+        if (e.touches.length === 1) { // Только для одиночных касаний
+            const t = e.touches[0];
+            startX = t.clientX;
+            startY = t.clientY;
+            swipeDetected = false;
+        }
+    }, { passive: true });
+
+    document.addEventListener("touchend", (e) => {
+        if (e.changedTouches.length === 1 && !swipeDetected) {
+            const endX = e.changedTouches[0].clientX;
+            const endY = e.changedTouches[0].clientY;
+            const dx = Math.abs(endX - startX);
+            const dy = Math.abs(endY - startY);
+            
+            // Если свайп достаточно длинный
+            if (dx > 50 || dy > 50) {
+                triggerVibration(30);
+                swipeDetected = true;
+            }
+        }
+    }, { passive: true });
+})();
+
+// ===== ВИБРАЦИЯ ДЛЯ КОНКРЕТНЫХ ДЕЙСТВИЙ (сохраняя оригинальные функции) =====
+// 1. Навигация по страницам
+const originalShowPage = window.showPage;
+window.showPage = function(pageElement) {
+    triggerVibration(40);
+    if (originalShowPage) return originalShowPage(pageElement);
+};
+
+// 2. Пополнение баланса
+const originalShowPaymentPage = window.showPaymentPage;
+window.showPaymentPage = function() {
+    triggerVibration(50);
+    if (originalShowPaymentPage) return originalShowPaymentPage();
+};
+
+// 3. Открытие попапов
+const originalOpenCareerPopup = window.openCareerPopup;
+window.openCareerPopup = function(level) {
+    triggerVibration(45);
+    if (originalOpenCareerPopup) return originalOpenCareerPopup(level);
+};
+
+// 4. Добавление в корзину
+const originalAddToCart = window.addToCart;
+window.addToCart = function(productId) {
+    triggerVibration(60);
+    if (originalAddToCart) return originalAddToCart(productId);
+};
+
+// 5. Показ страницы товаров
+const originalShowProductsPage = window.showProductsPage;
+window.showProductsPage = function() {
+    triggerVibration(40);
+    if (originalShowProductsPage) return originalShowProductsPage();
+};
+
+// 6. Отправка отзывов
+const originalSubmitReview = window.submitReview;
+window.submitReview = function() {
+    triggerVibration(70);
+    if (originalSubmitReview) return originalSubmitReview();
+};
+
+// 7. Закрытие модальных окон
+const originalCloseModal = window.closeModal;
+window.closeModal = function() {
+    triggerVibration(30);
+    if (originalCloseModal) return originalCloseModal();
+};
+
+// 8. Показ уведомлений
+const originalShowToast = window.showToast;
+window.showToast = function(message) {
+    if (message && (message.includes('добавлен') || message.includes('успешно') || message.includes('сохран'))) {
+        triggerVibration(50);
+    }
+    if (originalShowToast) return originalShowToast(message);
+};
+
+// ===== ВИБРАЦИЯ ДЛЯ СУЩЕСТВУЮЩИХ ОБРАБОТЧИКОВ =====
+// Добавляем вибрацию к уже существующим обработчикам в DOM
+function addVibrationToExistingHandlers() {
+    // Обработчики вкладок
+    const tabItems = document.querySelectorAll('.tab-item');
+    tabItems.forEach(tab => {
+        const originalClick = tab.onclick;
+        if (originalClick) {
+            tab.onclick = function(e) {
+                triggerVibration(40);
+                return originalClick.call(this, e);
+            };
+        }
+    });
+    
+    // Обработчики навигации
+    const navItems = document.querySelectorAll('.nav-item');
+    navItems.forEach(nav => {
+        const originalClick = nav.onclick;
+        if (originalClick) {
+            nav.onclick = function(e) {
+                triggerVibration(45);
+                return originalClick.call(this, e);
+            };
+        }
+    });
+    
+    // Кнопки в каюте
+    const cabinetButtons = document.querySelectorAll('.cabinet-page button');
+    cabinetButtons.forEach(btn => {
+        const originalClick = btn.onclick;
+        if (originalClick) {
+            btn.onclick = function(e) {
+                triggerVibration(50);
+                return originalClick.call(this, e);
+            };
+        }
+    });
+    
+    // Кнопки карьеры
+    const careerButtons = document.querySelectorAll('.career-button');
+    careerButtons.forEach(btn => {
+        const originalClick = btn.onclick;
+        if (originalClick) {
+            btn.onclick = function(e) {
+                triggerVibration(45);
+                return originalClick.call(this, e);
+            };
+        }
+    });
+}
+
+// Запускаем после полной загрузки
+setTimeout(addVibrationToExistingHandlers, 3000);
+
+// ===== ИНИЦИАЛИЗАЦИЯ ПРИ ЗАГРУЗКЕ =====
+document.addEventListener('DOMContentLoaded', function() {
+    // Легкая вибрация при загрузке
+    setTimeout(() => {
+        triggerVibration(20);
+    }, 1000);
+    
+    console.log("Система вибрации активирована");
+});
+
+(function() {
+  console.log("🔒 Disabling zoom and pull-to-close gestures");
+  
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+  const isAndroid = /Android/.test(navigator.userAgent);
+
+  // Жесткое отключение масштабирования
+  function disableZoom() {
+    // Устанавливаем viewport
+    let viewport = document.querySelector('meta[name="viewport"]');
+    if (!viewport) {
+      viewport = document.createElement('meta');
+      viewport.name = 'viewport';
+      document.head.appendChild(viewport);
+    }
+    
+    if (isIOS) {
+      // Для iOS - максимально строгие настройки (ОСТАВЛЯЕМ как было)
+      viewport.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, shrink-to-fit=no';
+    } else {
+      // Для Android и других устройств
+      viewport.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
+    }
+
+    // Дополнительные CSS-правила - РАЗРЕШАЕМ ВЕРТИКАЛЬНУЮ ПРОКРУТКУ
+    const antiZoomStyles = `
+      body {
+        -webkit-user-select: none !important;
+        -moz-user-select: none !important;
+        -ms-user-select: none !important;
+        user-select: none !important;
+        -webkit-touch-callout: none !important;
+        -webkit-tap-highlight-color: transparent !important;
+        touch-action: manipulation !important;
+        overflow-x: hidden !important; /* Запрещаем горизонтальную прокрутку */
+        overflow-y: auto !important; /* РАЗРЕШАЕМ вертикальную прокрутку */
+        position: relative !important;
+        width: 100% !important;
+        height: auto !important; /* Меняем на auto для естественной высоты */
+      }
+      
+      /* Разрешаем выделение текста в полях ввода */
+      input, textarea {
+        -webkit-user-select: text !important;
+        -moz-user-select: text !important;
+        -ms-user-select: text !important;
+        user-select: text !important;
+      }
+      
+      /* Предотвращаем стандартное поведение браузера */
+      * {
+        -webkit-user-drag: none !important;
+        -webkit-touch-callout: none !important;
+      }
+    `;
+    
+    const style = document.createElement('style');
+    style.textContent = antiZoomStyles;
+    document.head.appendChild(style);
+  }
+
+  // Блокировка жестов масштабирования (ОСТАВЛЯЕМ без изменений)
+  function blockZoomGestures() {
+    // Блокировка мультитач жестов
+    document.addEventListener('touchstart', function(e) {
+      if (e.touches.length > 1) {
+        e.preventDefault();
+      }
+    }, { passive: false });
+
+    // Блокировка двойного тапа для зума
+    let lastTouchEnd = 0;
+    document.addEventListener('touchend', function(e) {
+      const now = Date.now();
+      if (now - lastTouchEnd <= 300) {
+        e.preventDefault();
+      }
+      lastTouchEnd = now;
+    }, { passive: false });
+
+    // Блокировка жестов pinch-to-zoom
+    document.addEventListener('gesturestart', function(e) {
+      e.preventDefault();
+    });
+    
+    document.addEventListener('gesturechange', function(e) {
+      e.preventDefault();
+    });
+    
+    document.addEventListener('gestureend', function(e) {
+      e.preventDefault();
+    });
+
+    // Блокировка выделения текста (кроме полей ввода)
+    document.addEventListener('selectstart', function(e) {
+      if (e.target.tagName !== 'INPUT' && e.target.tagName !== 'TEXTAREA') {
+        e.preventDefault();
+      }
+    });
+  }
+
+  // Блокировка свайпа вниз для закрытия (особенно для iOS) - ОСТАВЛЯЕМ
+  function blockPullToClose() {
+    let startY = 0;
+    let currentY = 0;
+    let isVerticalSwiping = false;
+
+    document.addEventListener('touchstart', function(e) {
+      if (e.touches.length === 1) {
+        startY = e.touches[0].clientY;
+        currentY = startY;
+      }
+    }, { passive: true });
+
+    document.addEventListener('touchmove', function(e) {
+      if (e.touches.length === 1) {
+        currentY = e.touches[0].clientY;
+        const deltaY = currentY - startY;
+
+        // Если свайп вниз от самого верха экрана - блокируем
+        if (window.scrollY === 0 && deltaY > 0) {
+          // Проверяем, что это именно свайп вниз, а не скролл
+          if (deltaY > 30 && !isVerticalSwiping) {
+            isVerticalSwiping = true;
+            e.preventDefault();
+            return;
+          }
+          
+          if (isVerticalSwiping) {
+            e.preventDefault();
+          }
+        }
+      }
+    }, { passive: false });
+
+    document.addEventListener('touchend', function() {
+      isVerticalSwiping = false;
+      startY = 0;
+      currentY = 0;
+    }, { passive: true });
+  }
+
+  // Защита от закрытия мини-приложения (ОСТАВЛЯЕМ)
+  function protectFromClose() {
+    if (window.Telegram && Telegram.WebApp) {
+      // Отключаем стандартное поведение закрытия
+      Telegram.WebApp.disableVerticalSwipes();
+      
+      // Можно добавить подтверждение перед закрытием
+      Telegram.WebApp.onEvent('viewportChanged', function(e) {
+        if (e.isExpanded === false) {
+          // Пытаемся развернуть обратно при сворачивании
+          setTimeout(() => {
+            Telegram.WebApp.expand();
+          }, 100);
+        }
+      });
+    }
+  }
+
+  // Дополнительная защита для iOS (ОБНОВЛЯЕМ для разрешения скролла)
+  function setupIOSProtection() {
+    if (!isIOS) return;
+
+    // Блокировка bounce effect в iOS - ОБНОВЛЯЕМ для разрешения скролла
+    const iosBounceFix = `
+      html, body {
+        overscroll-behavior: none !important;
+        -webkit-overflow-scrolling: touch !important;
+        overflow-x: hidden !important;
+        overflow-y: auto !important; /* РАЗРЕШАЕМ вертикальную прокрутку */
+        position: relative !important;
+        width: 100% !important;
+        height: auto !important; /* Меняем на auto */
+        top: 0 !important;
+        left: 0 !important;
+      }
+      
+      /* Предотвращаем bounce при скролле но разрешаем сам скролл */
+      .scroll-container {
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior: none;
+      }
+      
+      /* Для всех страниц разрешаем скролл */
+      #main-page, #cabinet-page, #storage-page, #treasure-page, #payment-page {
+        overflow-y: auto !important;
+        height: auto !important;
+        position: relative !important;
+      }
+    `;
+
+    const style = document.createElement('style');
+    style.textContent = iosBounceFix;
+    document.head.appendChild(style);
+  }
+
+  // Инициализация
+  function initProtection() {
+    console.log("🛡 Initializing protection against zoom and pull-to-close");
+    
+    disableZoom();
+    blockZoomGestures();
+    blockPullToClose();
+    protectFromClose();
+    setupIOSProtection();
+    
+    // Дополнительная проверка для Telegram WebApp
+    if (window.Telegram && Telegram.WebApp) {
+      // Отключаем все свайпы для закрытия
+      Telegram.WebApp.disableVerticalSwipes();
+      Telegram.WebApp.enableClosingConfirmation();
+      
+      console.log("✅ Telegram WebApp protection enabled");
+    }
+    
+    console.log("✅ Zoom and pull-to-close protection activated");
+  }
+
+  // Запускаем защиту
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initProtection);
+  } else {
+    // Если документ уже загружен, запускаем сразу
+    setTimeout(initProtection, 100);
+  }
+
+  // Постоянный мониторинг (на случай динамического изменения)
+  setInterval(() => {
+    // Проверяем, не изменился ли viewport
+    const viewport = document.querySelector('meta[name="viewport"]');
+    if (viewport && !viewport.content.includes('user-scalable=no')) {
+      viewport.content += ', user-scalable=no';
+    }
+    
+    // Убираем проверку фиксированного положения, чтобы не блокировать скролл
+    if (document.body.style.position === 'fixed') {
+      document.body.style.position = 'relative';
+      document.body.style.overflow = 'visible';
+    }
+    
+    // Принудительно разрешаем скролл на всех страницах
+    const pages = ['main-page', 'cabinet-page', 'storage-page', 'treasure-page', 'payment-page'];
+    pages.forEach(pageId => {
+      const page = document.getElementById(pageId);
+      if (page) {
+        page.style.overflowY = 'auto';
+        page.style.height = 'auto';
+        page.style.position = 'relative';
+      }
+    });
+  }, 1000);
+
+})();
+
+
+
+function getCurrentPageId() {
+  const pages = ['main-page', 'cabinet-page', 'storage-page', 'treasure-page', 'payment-page'];
+  for (const pageId of pages) {
+    const page = document.getElementById(pageId);
+    if (page && page.style.display !== 'none') {
+      return pageId;
+    }
+  }
+  return 'main-page';
+}
+
+// Сохраняем оригинальную функцию showPage
+
+
+// Создаем обертку для showPage чтобы добавить обновление иконки
+window.showPage = function(pageElement) {
+  // Вызываем оригинальную функцию
+  if (originalShowPage) {
+    originalShowPage(pageElement);
+  }
+  
+  // Обновляем отображение иконки/текста
+  setTimeout(updateNavigationIcon, 100);
+};
+
+// Инициализация при загрузке
+document.addEventListener('DOMContentLoaded', function() {
+  // Обновляем иконку при загрузке
+  setTimeout(updateNavigationIcon, 300);
+  
+  // Обновляем при изменении размера окна
+  window.addEventListener('resize', updateNavigationIcon);
+});
+
+// Обновляем иконку после навигации
+document.querySelectorAll('.nav-item').forEach(nav => {
+  nav.addEventListener('click', function() {
+    setTimeout(updateNavigationIcon, 200);
+  });
+});
+
+
+function openMainPage() {
+  const mainPage = document.getElementById('main-page');
+  if (!mainPage) return;
+  
+  // Скрываем все страницы
+  const pages = ['cabinet-page', 'storage-page', 'payment-page'];
+  pages.forEach(pageId => {
+    const page = document.getElementById(pageId);
+    if (page) page.style.display = 'none';
+  });
+  
+  // Показываем главную
+  mainPage.style.display = 'block';
+  
+  // Обновляем навигацию
+  document.querySelectorAll('.nav-item').forEach(item => {
+    item.classList.remove('active');
+  });
+  
+  const treasureNav = document.getElementById('treasure-nav-item');
+  if (treasureNav) treasureNav.classList.add('active');
+  
+  // Вибрация
+  if (typeof triggerVibration === 'function') {
+    triggerVibration();
+  }
+  
+  // Обновляем иконку
+  setTimeout(updateNavigationIcon, 100);
+}
+
+// ===== ОБНОВЛЕННАЯ ФУНКЦИЯ ДЛЯ ТЕКСТА/СТРЕЛКИ =====
+function updateNavigationIcon(pageId) {
+    const treasureNav = document.getElementById('treasure-nav-item');
+    if (!treasureNav) return;
+    
+    const arrowIcon = treasureNav.querySelector('.down-arrow-icon');
+    const follenshaidText = treasureNav.querySelector('.follenshaid-text');
+    const label = treasureNav.querySelector('.label');
+    
+    if (pageId === 'main-page' || pageId === 'treasure-page') {
+        // На главной: стрелка вниз, скрываем текст
+        if (arrowIcon) arrowIcon.style.display = 'block';
+        if (follenshaidText) follenshaidText.style.display = 'none';
+        if (label) label.style.display = 'block';
+    } else {
+        // На других страницах: текст FOLLENSHAID, скрываем стрелку
+        if (arrowIcon) arrowIcon.style.display = 'none';
+        if (follenshaidText) follenshaidText.style.display = 'block';
+        if (label) label.style.display = 'none';
+    }
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+  if (typeof updateNavigationIcon === 'function') {
+    updateNavigationIcon('main-page'); // стартуем со стрелки
+  }
+});
+
+// Функция открытия главной страницы
+function openMainPage() {
+  const mainPage = document.getElementById('main-page');
+  if (!mainPage) return;
+  
+  // Скрываем все страницы
+  const pages = ['cabinet-page', 'storage-page', 'payment-page', 'treasure-page'];
+  pages.forEach(pageId => {
+    const page = document.getElementById(pageId);
+    if (page) page.style.display = 'none';
+  });
+  
+  // Показываем главную
+  mainPage.style.display = 'block';
+  
+  // Обновляем навигацию
+  document.querySelectorAll('.nav-item').forEach(item => {
+    item.classList.remove('active');
+  });
+  
+  const treasureNav = document.getElementById('treasure-nav-item');
+  if (treasureNav) treasureNav.classList.add('active');
+  
+  // Вибрация
+  if (typeof triggerVibration === 'function') {
+    triggerVibration();
+  }
+  
+  // Обновляем иконку
+  setTimeout(updateNavigationIcon, 100);
+}
+
+// Добавляем обработчики кликов
+document.addEventListener('DOMContentLoaded', function() {
+  const treasureNav = document.getElementById('treasure-nav-item');
+  if (treasureNav) {
+    treasureNav.addEventListener('click', openMainPage);
+  }
+  
+  // Инициализация
+  updateNavigationIcon();
+});
+
+if (currentPageId === 'main-page') {
+  arrowIcon.style.display = 'block';
+  follenshaidText.style.display = 'none';
+  label.style.display = 'block';
+} else {
+  arrowIcon.style.display = 'none';
+  follenshaidText.style.display = 'flex'; // показываем только не на главной
+  label.style.display = 'none';
+}
+
+// --- Auto-remove tiny white artifacts in cabin & storage (safe) ---
+(function removeTinyWhiteArtifact() {
+  function isLikelyArtifact(el, pageRect) {
+    if (!el || el.nodeType !== 1) return false;
+    const tag = el.tagName;
+    // не трогаем важные теги
+    if (['IMG','SVG','CANVAS','PATH','BUTTON','A','INPUT','TEXTAREA','SELECT'].includes(tag)) return false;
+    // не трогаем элементы с явным текстом
+    if ((el.textContent || '').trim().length > 0) return false;
+    // не трогаем элементы карусели с классом dot/dots
+    const cls = (el.className || '').toString();
+    if (/\bdot\b|\bdots\b|\bcarousel\b|\bcarousel-dots\b/.test(cls)) return false;
+
+    const style = window.getComputedStyle(el);
+    // невидимые — не рассматриваем
+    if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) return false;
+
+    const r = el.getBoundingClientRect();
+    // элемент очень маленький (порог можно подправить)
+    if (r.width <= 14 && r.height <= 14) {
+      // позиция относительно страницы контейнера
+      const relTop = r.top - pageRect.top;
+      const relLeft = r.left - pageRect.left;
+      // находится вверху-лево (немного запаса)
+      if (relTop >= -2 && relTop <= 24 && relLeft >= -2 && relLeft <= 24) {
+        // фон белый или почти белый?
+        const bg = style.backgroundColor || '';
+        // возможные форматы: "rgb(255, 255, 255)" или "rgba(255,255,255,0.3)"
+        if (/rgba?\(\s*255\s*,\s*255\s*,\s*255/i.test(bg) || bg === 'white' || bg === '#fff' || bg === '#ffffff') {
+          return true;
+        }
+        // или если фон прозрачный, но у элемента есть border-radius и background-image none — всё ещё возможный кандидат
+        if ((style.borderRadius && style.borderRadius !== '0px') && (bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)')) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function scanAndRemove() {
+    ['cabin-page','storage-page'].forEach(pageId => {
+      const page = document.getElementById(pageId);
+      if (!page) return;
+      const pageRect = page.getBoundingClientRect();
+      // проходим все элементы в странице (ограничим глубину, чтобы не тратить сильно)
+      const all = page.querySelectorAll('*');
+      for (const el of all) {
+        try {
+          if (isLikelyArtifact(el, pageRect)) {
+            console.log('Removing tiny artifact element:', el);
+            // безопасно удаляем или скрываем
+            // el.remove(); // можно раскомментировать, чтобы полностью удалить
+            el.style.display = 'none';
+            el.dataset.__removed_by_fix = 'true';
+          }
+        } catch (err) {
+          console.error('artifact-check error', err);
+        }
+      }
+    });
+  }
+
+  // Запуск после загрузки и при переключении страниц
+  document.addEventListener('DOMContentLoaded', () => {
+    setTimeout(scanAndRemove, 150); // чуть позже, чтобы стили применились
+  });
+  // если приложение делает showPage, вызываем ещё при видимости
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') setTimeout(scanAndRemove, 80);
+  });
+  // и на случай динамики — через небольшой интервал один раз
+  setTimeout(scanAndRemove, 500);
+})();
+
+(function() {
+    const catalog = document.getElementById('products-page');
+    if (!catalog) return;
+
+    // Запрещаем pinch-zoom и горизонтальный свайп
+    ['gesturestart', 'gesturechange', 'gestureend'].forEach(eventName => {
+        catalog.addEventListener(eventName, e => {
+            e.preventDefault();
+            e.stopPropagation();
+        }, { passive: false });
+    });
+
+    // Глобально запрещаем зум, если открыт каталог
+    document.addEventListener('gesturestart', function(e) {
+        if (catalog.style.display !== 'none') {
+            e.preventDefault();
+        }
+    }, { passive: false });
+})();
+</script>
+
+<script>
+(function() {
+  console.log("🔄 Magic Swipe - Fixed Pages with Expenses");
+  
+  // ===== ОБЩИЕ НАСТРОЙКИ =====
+  const SWIPE_THRESHOLD = 15;
+  const MIN_SWIPE_DISTANCE = 60;
+  const ANIM_MS = 300;
+  
+  const SWIPE_BACK_THRESHOLD = 50;
+  const MAGIC_PAGES = ['payment-page', 'reviews-page', 'profile-page', 'expenses-page'];
+  
+  // ===== iOS ДЕТЕКШЕН =====
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+  
+  // ===== ОБЩИЕ ПЕРЕМЕННЫЕ =====
+  let startX = 0, startY = 0;
+  let currentX = 0, currentY = 0;
+  let isSwiping = false;
+  let swipeDirection = null;
+  let currentPage = null;
+  let nextPage = null;
+  let isHorizontalSwipe = false;
+  let activeSwipeType = null;
+
+  // ===== СТИЛИ ДЛЯ ФИКСИРОВАННЫХ СТРАНИЦ =====
+  const swipeStyles = `
+    .swipe-page {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      transition: transform ${ANIM_MS}ms ease;
+      z-index: 100;
+      ${isIOS ? '-webkit-overflow-scrolling: touch;' : ''}
+    }
+    
+    /* СТРАНИЦЫ КОТОРЫЕ НЕ ДВИГАЮТСЯ ВИЗУАЛЬНО */
+    #payment-page,
+    #reviews-page, 
+    #profile-page,
+    #expenses-page {
+      transform: none !important;
+      transition: none !important;
+    }
+    
+    .swipe-no-transition {
+      transition: none !important;
+    }
+    
+    .swipe-back-shadow {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background: rgba(0, 0, 0, 0.1);
+      z-index: 9998;
+      opacity: 0;
+      transition: opacity ${ANIM_MS}ms ease;
+      pointer-events: none;
+    }
+    
+    /* iOS ОПТИМИЗАЦИЯ */
+    ${isIOS ? `
+    body {
+      -webkit-touch-callout: none;
+      -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    html, body {
+      overscroll-behavior: none;
+      -webkit-overflow-scrolling: touch;
+    }
+    ` : ''}
+  `;
+
+  if (!document.getElementById('magic-swipe-styles')) {
+    const styleEl = document.createElement('style');
+    styleEl.id = 'magic-swipe-styles';
+    styleEl.textContent = swipeStyles;
+    document.head.appendChild(styleEl);
+  }
+
+  // ===== ОБЩИЕ ФУНКЦИИ =====
+  function getCurrentPage() {
+    const pages = ['main-page', 'cabinet-page', 'storage-page', 'payment-page', 'reviews-page', 'profile-page', 'expenses-page'];
+    for (const pageId of pages) {
+      const page = document.getElementById(pageId);
+      if (page && getComputedStyle(page).display !== 'none') {
+        return page;
+      }
+    }
+    return document.getElementById('main-page');
+  }
+
+  function getCurrentPageId() {
+    const page = getCurrentPage();
+    return page ? page.id : null;
+  }
+
+  function canSwipeFromPage(pageId, direction) {
+    // ДЛЯ MAGIC СТРАНИЦ РАЗРЕШАЕМ ТОЛЬКО СВАЙП ВПРАВО
+    if (MAGIC_PAGES.includes(pageId)) {
+      return direction === 'right';
+    }
+    
+    const swipeRules = {
+      'main-page': { 'left': true, 'right': true },
+      'cabinet-page': { 'right': true, 'left': false },
+      'storage-page': { 'left': true, 'right': false }
+    };
+    return swipeRules[pageId]?.[direction] || false;
+  }
+
+  function getNextPageId(currentPageId, direction) {
+    const pageMap = {
+      'main-page': { 'left': 'cabinet-page', 'right': 'storage-page' },
+      'cabinet-page': { 'right': 'main-page' },
+      'storage-page': { 'left': 'main-page' },
+      'payment-page': { 'right': 'cabinet-page' },
+      'reviews-page': { 'right': 'cabinet-page' },
+      'profile-page': { 'right': 'cabinet-page' },
+      'expenses-page': { 'right': 'cabinet-page' }
+    };
+    return pageMap[currentPageId]?.[direction];
+  }
+
+  function updateBottomNav() {
+    const currentPage = getCurrentPage();
+    if (!currentPage) return;
+    
+    const treasureNav = document.getElementById('treasure-nav-item');
+    if (!treasureNav) return;
+    
+    const arrowIcon = treasureNav.querySelector('.down-arrow-icon');
+    const follenshaidText = treasureNav.querySelector('.follenshaid-text');
+    const label = treasureNav.querySelector('.label');
+    
+    if (currentPage.id === 'main-page') {
+      if (arrowIcon) arrowIcon.style.display = 'block';
+      if (follenshaidText) follenshaidText.style.display = 'none';
+      if (label) label.style.display = 'block';
+    } else {
+      if (arrowIcon) arrowIcon.style.display = 'none';
+      if (follenshaidText) follenshaidText.style.display = 'block';
+      if (label) label.style.display = 'none';
+    }
+    
+    const navItems = document.querySelectorAll('.nav-item');
+    navItems.forEach(item => {
+      item.classList.remove('active');
+      const indicator = item.querySelector('.active-indicator');
+      if (indicator) indicator.remove();
+    });
+    
+    const pageToNavMap = {
+      'main-page': 'treasure-nav-item',
+      'cabinet-page': 'cabinet-nav-item', 
+      'storage-page': 'storage-nav-item'
+    };
+    
+    const navId = pageToNavMap[currentPage.id];
+    if (navId) {
+      const activeNav = document.getElementById(navId);
+      if (activeNav) {
+        activeNav.classList.add('active');
+      }
+    }
+  }
+
+function showPage(pageId) {
+    if (!pageId) return;
+    
+    ['main-page', 'cabinet-page', 'storage-page', 'payment-page', 'reviews-page', 'profile-page', 'expenses-page'].forEach(id => {
+      const page = document.getElementById(id);
+      if (page) {
+        page.style.display = 'none';
+        page.style.transform = '';
+        page.classList.remove('swipe-active', 'swipe-no-transition');
+      }
+    });
+    
+    const targetPage = document.getElementById(pageId);
+    if (targetPage) {
+      targetPage.style.display = 'block';
+      targetPage.style.transform = '';
+    }
+    
+    if (pageId === 'storage-page') {
+      if (typeof loadStorageCart === 'function') loadStorageCart();
+      if (typeof renderStorageCart === 'function') renderStorageCart();
+    }
+    
+    // обновляем нижнюю навигацию (как и раньше)
+    setTimeout(updateBottomNav, 50);
+
+    // ⬇️ ДОБАВЛЕНО: обновляем стрелку/текст FOLLENSHAID
+    if (typeof updateNavigationIcon === 'function') {
+      setTimeout(() => updateNavigationIcon(pageId), 60);
+    }
+
+    if (typeof updateCartIconCount === 'function') setTimeout(() => updateCartIconCount(), 100);
+    if (typeof updateStorageBadge === 'function') setTimeout(() => updateStorageBadge(), 100);
+    if (typeof triggerVibration === 'function') setTimeout(() => triggerVibration(), 150);
+}
+
+  // ===== ОБРАБОТЧИКИ СВАЙПОВ =====
+  function handleTouchStart(e) {
+    if (isSwiping || e.touches.length !== 1) return;
+    if (e.target.closest('input, textarea, select, button, a, .no-swipe')) return;
+
+    const t = e.touches[0];
+    startX = t.clientX;
+    startY = t.clientY;
+    currentX = startX;
+    currentY = startY;
+    
+    currentPage = getCurrentPage();
+    if (!currentPage) return;
+
+    const currentPageId = currentPage.id;
+    
+    if (MAGIC_PAGES.includes(currentPageId)) {
+      activeSwipeType = 'magic';
+      currentPage.classList.add('swipe-no-transition');
+    } else if (['main-page', 'cabinet-page', 'storage-page'].includes(currentPageId)) {
+      activeSwipeType = 'navigation';
+      currentPage.classList.add('swipe-no-transition');
+    } else {
+      activeSwipeType = null;
+      return;
+    }
+
+    isSwiping = true;
+    swipeDirection = null;
+    nextPage = null;
+    isHorizontalSwipe = false;
+  }
+
+  function handleTouchMove(e) {
+    if (!isSwiping || !currentPage || !activeSwipeType) return;
+
+    const t = e.touches[0];
+    currentX = t.clientX;
+    currentY = t.clientY;
+    
+    const dx = currentX - startX;
+    const dy = currentY - startY;
+
+    if (!isHorizontalSwipe && Math.abs(dx) > SWIPE_THRESHOLD && Math.abs(dx) > Math.abs(dy)) {
+      isHorizontalSwipe = true;
+      swipeDirection = dx > 0 ? 'right' : 'left';
+      
+      if (!canSwipeFromPage(currentPage.id, swipeDirection)) {
+        isSwiping = false;
+        return;
+      }
+      
+      const nextPageId = getNextPageId(currentPage.id, swipeDirection);
+      if (nextPageId && activeSwipeType === 'navigation') {
+        nextPage = document.getElementById(nextPageId);
+        if (nextPage) {
+          nextPage.style.display = 'block';
+          nextPage.classList.add('swipe-no-transition');
+          nextPage.style.transform = swipeDirection === 'right' ? 'translateX(-100%)' : 'translateX(100%)';
+        }
+      }
+    }
+
+    if (isHorizontalSwipe && swipeDirection) {
+      e.preventDefault();
+      
+      if (activeSwipeType === 'navigation') {
+        currentPage.style.transform = `translateX(${dx}px)`;
+        if (nextPage) {
+          const nextPageOffset = swipeDirection === 'right' ? dx - window.innerWidth : dx + window.innerWidth;
+          nextPage.style.transform = `translateX(${nextPageOffset}px)`;
+        }
+      } else if (activeSwipeType === 'magic') {
+        // ДЛЯ MAGIC СТРАНИЦ - ТОЛЬКО ОБРАБОТКА СВАЙПА БЕЗ ДВИЖЕНИЯ
+        // Страница визуально не двигается!
+      }
+    }
+  }
+
+  function handleTouchEnd(e) {
+    if (!isSwiping || !currentPage || !activeSwipeType) return;
+
+    const dx = currentX - startX;
+    const shadow = document.querySelector('.swipe-back-shadow');
+    
+    if (isHorizontalSwipe && swipeDirection && Math.abs(dx) > MIN_SWIPE_DISTANCE) {
+      if (activeSwipeType === 'navigation' && nextPage) {
+        const nextPageId = getNextPageId(currentPage.id, swipeDirection);
+        if (nextPageId) showPage(nextPageId);
+      } else if (activeSwipeType === 'magic' && swipeDirection === 'right' && dx > SWIPE_BACK_THRESHOLD) {
+        // MAGIC СВАЙП - ЗАКРЫВАЕМ СТРАНИЦУ БЕЗ АНИМАЦИИ ДВИЖЕНИЯ
+        if (currentPage.id === 'payment-page' && typeof hidePaymentPage === 'function') hidePaymentPage();
+        if (currentPage.id === 'reviews-page' && typeof hideReviewsPage === 'function') hideReviewsPage();
+        if (currentPage.id === 'profile-page' && typeof hideProfilePage === 'function') hideProfilePage();
+        if (currentPage.id === 'expenses-page' && typeof hideExpensesPage === 'function') hideExpensesPage();
+        
+        if (typeof triggerVibration === 'function') triggerVibration(40);
+      } else {
+        resetSwipe(shadow);
+      }
+    } else {
+      resetSwipe(shadow);
+    }
+    
+    isSwiping = false;
+    swipeDirection = null;
+    currentPage = null;
+    nextPage = null;
+    isHorizontalSwipe = false;
+    activeSwipeType = null;
+  }
+
+  function resetSwipe(shadow) {
+    if (currentPage) {
+      currentPage.style.transform = '';
+      currentPage.classList.remove('swipe-no-transition');
+    }
+    if (nextPage) {
+      nextPage.style.display = 'none';
+      nextPage.classList.remove('swipe-no-transition');
+    }
+    if (shadow) shadow.style.opacity = '0';
+  }
+
+  // ===== ИНИЦИАЛИЗАЦИЯ =====
+  function initMagicSwipes() {
+    const shadow = document.createElement('div');
+    shadow.className = 'swipe-back-shadow';
+    document.body.appendChild(shadow);
+    
+    ['main-page', 'cabinet-page', 'storage-page', 'payment-page', 'reviews-page', 'profile-page', 'expenses-page'].forEach(pageId => {
+      const page = document.getElementById(pageId);
+      if (page) page.classList.add('swipe-page');
+    });
+    
+    document.addEventListener('touchstart', handleTouchStart, { passive: true });
+    document.addEventListener('touchmove', handleTouchMove, { passive: false });
+    document.addEventListener('touchend', handleTouchEnd, { passive: true });
+    document.addEventListener('touchcancel', handleTouchEnd, { passive: true });
+    
+    console.log("✅ Magic swipe system with Expenses - 4 fixed pages! iOS: " + isIOS);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initMagicSwipes);
+  } else {
+    initMagicSwipes();
+  }
+
+})();
+
+
+</script>
+
+<script>
+// Определяем платформу
+function isIOS() {
+    return /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+}
+
+// Ваша вибрация
+function startBubbleVibration() {
+    if (window.Telegram?.WebApp?.HapticFeedback) {
+        setTimeout(() => {
+            const duration = 2000;
+            const endTime = Date.now() + duration;
+
+            (function bubblePop() {
+                if (Date.now() < endTime) {
+                    const type = Math.random() > 0.5 ? 'light' : 'medium';
+                    Telegram.WebApp.HapticFeedback.impactOccurred(type);
+                    const nextDelay = Math.random() * (150 - 30) + 30;
+                    setTimeout(bubblePop, nextDelay);
+                }
+            })();
+        }, 1000);
+    }
+}
+
+// БЕЗОПАСНЫЙ запуск приложения - НЕ трогаем ваши стили
+function initMainApplication() {
+    console.log("🚀 Запуск основного приложения");
+    
+    // Только запускаем ваши функции, НЕ меняем стили
+    setTimeout(() => {
+        try {
+            if (typeof initUserData === 'function') initUserData();
+            if (typeof initSwipeHandlers === 'function') initSwipeHandlers();
+            if (typeof initPaymentPage === 'function') initPaymentPage();
+            
+            // Если есть функция инициализации склада
+            if (document.getElementById('storage-page') && typeof initStoragePage === 'function') {
+                initStoragePage();
+            }
+            
+        } catch (error) {
+            console.log("Некоторые функции не найдены:", error);
+        }
+    }, 100);
+}
+
+// Функция скрытия загрузки - БЕЗ изменения ваших стилей
+function hideLoading() {
+    const loadingContainer = document.getElementById('loadingContainer');
+    if (!loadingContainer) return;
+    
+    loadingContainer.style.opacity = '0';
+    
+    setTimeout(() => {
+        loadingContainer.style.display = 'none';
+        initMainApplication();
+    }, 800);
+}
+
+// Загрузка видео
+function initVideoLoading() {
+    const video = document.getElementById('loadingVideo');
+    const fallback = document.getElementById('iosFallback');
+    
+    if (!video) {
+        setTimeout(hideLoading, 2000);
+        return;
+    }
+
+    // iOS особенности
+    if (isIOS()) {
+        video.setAttribute('autoplay', '');
+        video.setAttribute('playsinline', '');
+        video.setAttribute('webkit-playsinline', '');
+    }
+
+    video.addEventListener('loadeddata', function() {
+        console.log("✅ Видео загружено");
+        
+        video.play()
+            .then(() => {
+                console.log("▶️ Видео запущено");
+                startBubbleVibration();
+            })
+            .catch(error => {
+                console.log("⚠️ Автозапуск заблокирован");
+                if (fallback) fallback.style.display = 'block';
+                startBubbleVibration();
+                setTimeout(hideLoading, 3000);
+            });
+    });
+
+    video.addEventListener('ended', hideLoading);
+    
+    video.addEventListener('error', function() {
+        console.log("❌ Ошибка видео");
+        if (fallback) fallback.style.display = 'block';
+        startBubbleVibration();
+        setTimeout(hideLoading, 2500);
+    });
+
+    // Загружаем видео
+    video.load();
+    
+    // Максимальное время ожидания
+    setTimeout(hideLoading, 8000);
+}
+
+// Запуск
+document.addEventListener('DOMContentLoaded', function() {
+    console.log("📱 Инициализация загрузки");
+    
+    if (window.Telegram?.WebApp) {
+        Telegram.WebApp.ready();
+        Telegram.WebApp.expand();
+    }
+    
+    setTimeout(initVideoLoading, 100);
+});
+
+// Аварийный запуск если что-то пошло не так
+setTimeout(() => {
+    const loadingContainer = document.getElementById('loadingContainer');
+    if (loadingContainer && loadingContainer.style.display !== 'none') {
+        console.log("🔄 Аварийный запуск приложения");
+        loadingContainer.style.display = 'none';
+        initMainApplication();
+    }
+}, 9000);
+</script>
+
+<script>
+  const tg = window.Telegram.WebApp;
+  tg.expand();
+
+  // 🚫 Блокируем закрытие свайпом вниз (но скролл работает)
+  if (tg.disableVerticalSwipes) {
+    tg.disableVerticalSwipes();
+    console.log("✅ Swipe-to-close disabled, scrolling still works");
+  }
+
+  // 🚫 Запрет копирования текста
+  document.addEventListener("copy", e => e.preventDefault());
+  document.addEventListener("cut", e => e.preventDefault());
+  document.addEventListener("contextmenu", e => e.preventDefault());
+
+  // 🚫 Запрет масштабирования (двумя пальцами или двойным тапом)
+  document.addEventListener("gesturestart", e => e.preventDefault());
+  document.addEventListener("gesturechange", e => e.preventDefault());
+  document.addEventListener("gestureend", e => e.preventDefault());
+  document.addEventListener("dblclick", e => e.preventDefault());
+
+  async function loadCatalog() {
+    console.log("🔄 Updating catalog...");
+    // Тут твой код загрузки товаров
+    const res = await fetch("https://telegram-app-16-horg.onrender.com/catalog"); 
+    const data = await res.json();
+    renderCatalog(data.products); // функция отрисовки каталога
+  }
+
+  // 1. Загружаем каталог при старте
+  window.addEventListener("load", loadCatalog);
+
+  // 2. Загружаем каталог при возвращении в мини-приложение (работает на iOS)
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      loadCatalog();
+    }
+  });
+</script>
+
+<script>
+let currentPaymentId = null;
+let pollInterval = null;
+
+// кнопка "Продолжить"
+document.addEventListener("DOMContentLoaded", () => {
+  const continueBtn = document.getElementById("continueBtn");
+  if (continueBtn) {
+    continueBtn.addEventListener("click", processPayment);
+  }
+
+  // сразу подтянем баланс при входе
+  updateBalance();
+});
+
+// === Создание платежа ===
+async function processPayment() {
+  try {
+    const amount = parseFloat(document.getElementById("amountInput").value);
+    if (!amount || amount <= 0) {
+      alert("Введи сумму, братишка ⚓️");
+      return;
+    }
+
+    const tgUser = Telegram.WebApp.initDataUnsafe.user;
+    if (!tgUser) {
+      alert("Не удалось определить пользователя Telegram");
+      return;
+    }
+
+    const payload = {
+      telegramId: String(tgUser.id),
+      amount: amount
+    };
+
+    const res = await fetch(`${BACKEND_URL}/payments/create`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+
+    const data = await res.json();
+    console.log("📡 Backend response:", data);
+
+    if (data.success && data.paymentUrl) {
+      currentPaymentId = data.paymentId;
+
+      // Открываем банк
+      if (Telegram.WebApp && Telegram.WebApp.openLink) {
+        Telegram.WebApp.openLink(data.paymentUrl);
+      } else {
+        window.open(data.paymentUrl, "_blank");
+      }
+
+      // Запускаем пуллинг статуса
+      startPollingStatus(payload.telegramId, amount);
+
+    } else {
+      alert("Ошибка при создании платежа: " + (data.error || "unknown"));
+    }
+  } catch (err) {
+    console.error("❌ Payment error:", err);
+    alert("Ошибка при обработке платежа");
+  }
+}
+
+// === Проверка статуса оплаты ===
+function startPollingStatus(telegramId, amount) {
+  if (pollInterval) clearInterval(pollInterval);
+
+  pollInterval = setInterval(async () => {
+    try {
+      const res = await fetch(`${BACKEND_URL}/users/${telegramId}/balance`);
+      const data = await res.json();
+
+      if (data.success) {
+        // если баланс увеличился — завершаем проверку
+        const balanceElement = document.getElementById("userBalance");
+        if (balanceElement) {
+          balanceElement.textContent = data.balance + " ₽";
+        }
+        console.log("💰 Новый баланс:", data.balance);
+
+        // останавливаем проверку, если баланс стал >= ожидаемого
+        // (пример: раньше 100, оплата на 50 → станет 150)
+        clearInterval(pollInterval);
+      }
+    } catch (err) {
+      console.error("❌ Error polling status:", err);
+    }
+  }, 5000); // каждые 5 секунд
+}
+
+// === Обновление баланса при загрузке ===
+async function updateBalance() {
+  try {
+    const tgUser = Telegram.WebApp.initDataUnsafe.user;
+    if (!tgUser) return;
+
+    const res = await fetch(`${BACKEND_URL}/users/${tgUser.id}/balance`);
+    const data = await res.json();
+
+    if (data.success) {
+      const balanceElement = document.getElementById("userBalance");
+      if (balanceElement) {
+        balanceElement.textContent = data.balance + " ₽";
+      }
+    }
+  } catch (err) {
+    console.error("❌ Balance update error:", err);
+  }
+}
+</script>
